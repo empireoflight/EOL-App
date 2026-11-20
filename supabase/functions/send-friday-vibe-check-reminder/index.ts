@@ -9,6 +9,9 @@
 import { createClient } from 'jsr:@supabase/supabase-js@2'
 import { sendEmailBatch, envSubjectPrefix, type SendEmailInput } from '../_shared/email/resend.ts'
 import { renderEmail } from '../_shared/email/template.ts'
+import { recordHeartbeat, sendOpsAlert } from '../_shared/alerts.ts'
+
+const JOB = 'friday-vibe-check-reminder'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -25,18 +28,9 @@ function getWeekStart(date: Date = new Date()): string {
   return d.toISOString().slice(0, 10)
 }
 
-Deno.serve(async (req: Request) => {
-  if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
+const makeDb = () => createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!)
 
-  const cronSecret = Deno.env.get('CRON_SECRET')
-  if (!cronSecret || req.headers.get('x-cron-secret') !== cronSecret) {
-    return new Response(JSON.stringify({ error: 'unauthorized' }), {
-      status: 401,
-      headers: { ...corsHeaders, 'content-type': 'application/json' },
-    })
-  }
-
-  const db = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!)
+async function run(db: ReturnType<typeof makeDb>): Promise<Response> {
   const appBaseUrl = Deno.env.get('APP_BASE_URL') ?? 'http://localhost:5173'
   const weekOf = getWeekStart()
 
@@ -47,12 +41,15 @@ Deno.serve(async (req: Request) => {
   const { data: teams, error: teamsError } = await db.from('teams').select('id, name').eq('reminders_enabled', true)
   if (teamsError) {
     console.error(`vibe check reminder couldn't load teams: ${teamsError.message}`)
+    await recordHeartbeat(db, JOB, false, `couldn't load teams: ${teamsError.message}`)
+    await sendOpsAlert({ job: JOB, summary: "couldn't load the teams, so no reminders were sent", details: teamsError.message })
     return new Response(JSON.stringify({ error: 'could not load teams' }), {
       status: 500,
       headers: { ...corsHeaders, 'content-type': 'application/json' },
     })
   }
   if (!teams?.length) {
+    await recordHeartbeat(db, JOB, true, 'no teams have reminders switched on')
     return new Response(JSON.stringify({ ok: true, sent: 0 }), {
       headers: { ...corsHeaders, 'content-type': 'application/json' },
     })
@@ -110,8 +107,42 @@ Deno.serve(async (req: Request) => {
 
   const { sent, failed } = await sendEmailBatch(outbox)
   for (const f of failed) console.error(`vibe check email to ${f.to} failed: ${f.error}`)
+  if (failed.length > 0) {
+    await sendOpsAlert({
+      job: JOB,
+      summary: `${failed.length} of ${sent + failed.length} reminder emails failed to send`,
+      details: [...new Set(failed.map((f) => f.error))].slice(0, 5).join('\n'),
+    })
+  }
+  await recordHeartbeat(db, JOB, true, `sent ${sent}, failed ${failed.length}, week of ${weekOf}`)
 
   return new Response(JSON.stringify({ ok: true, sent, failed: failed.length, weekOf }), {
     headers: { ...corsHeaders, 'content-type': 'application/json' },
   })
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
+
+  const cronSecret = Deno.env.get('CRON_SECRET')
+  if (!cronSecret || req.headers.get('x-cron-secret') !== cronSecret) {
+    return new Response(JSON.stringify({ error: 'unauthorized' }), {
+      status: 401,
+      headers: { ...corsHeaders, 'content-type': 'application/json' },
+    })
+  }
+
+  const db = makeDb()
+  try {
+    return await run(db)
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    console.error(`vibe check reminder crashed: ${message}`)
+    await recordHeartbeat(db, JOB, false, `crashed: ${message}`)
+    await sendOpsAlert({ job: JOB, summary: 'crashed, so reminders may not have been sent', details: message })
+    return new Response(JSON.stringify({ error: 'reminder run failed' }), {
+      status: 500,
+      headers: { ...corsHeaders, 'content-type': 'application/json' },
+    })
+  }
 })

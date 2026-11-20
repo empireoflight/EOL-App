@@ -7,6 +7,9 @@
 import { createClient } from 'jsr:@supabase/supabase-js@2'
 import { sendEmail, envSubjectPrefix } from '../_shared/email/resend.ts'
 import { renderEmail } from '../_shared/email/template.ts'
+import { recordHeartbeat, sendOpsAlert } from '../_shared/alerts.ts'
+
+const JOB = 'due-date-reminder'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -28,7 +31,7 @@ async function remindDueItems(
   appBaseUrl: string,
   teamNames: Map<string, string>,
   quietTeamIds: Set<string>
-): Promise<number> {
+): Promise<{ sent: number; failures: string[] }> {
   const { data: items } = await db
     .from(table)
     .select('id, team_id, title, due_date, assignee_id')
@@ -38,7 +41,7 @@ async function remindDueItems(
     .not('status', 'in', '(done,dropped)')
   // Teams with reminder emails switched off (Team settings) get none.
   const dueItems = ((items ?? []) as DueItem[]).filter((i) => !quietTeamIds.has(i.team_id))
-  if (dueItems.length === 0) return 0
+  if (dueItems.length === 0) return { sent: 0, failures: [] }
 
   const { data: assignees } = await db
     .from('users')
@@ -72,22 +75,19 @@ async function remindDueItems(
       await db.from(table).update({ reminder_sent_at: new Date().toISOString() }).eq('id', item.id)
     })
   )
-  for (const r of results) if (r.status === 'rejected') console.error(`due-date reminder failed: ${r.reason}`)
-  return results.filter((r) => r.status === 'fulfilled').length
+  const failures: string[] = []
+  for (const r of results) {
+    if (r.status === 'rejected') {
+      console.error(`due-date reminder failed: ${r.reason}`)
+      failures.push(String(r.reason))
+    }
+  }
+  return { sent: results.filter((r) => r.status === 'fulfilled').length, failures }
 }
 
-Deno.serve(async (req: Request) => {
-  if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
+const makeDb = () => createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!)
 
-  const cronSecret = Deno.env.get('CRON_SECRET')
-  if (!cronSecret || req.headers.get('x-cron-secret') !== cronSecret) {
-    return new Response(JSON.stringify({ error: 'unauthorized' }), {
-      status: 401,
-      headers: { ...corsHeaders, 'content-type': 'application/json' },
-    })
-  }
-
-  const db = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!)
+async function run(db: ReturnType<typeof makeDb>): Promise<Response> {
   const appBaseUrl = Deno.env.get('APP_BASE_URL') ?? 'http://localhost:5173'
 
   const targetDate = new Date()
@@ -97,6 +97,8 @@ Deno.serve(async (req: Request) => {
   const { data: teams, error: teamsError } = await db.from('teams').select('id, name, reminders_enabled')
   if (teamsError) {
     console.error(`due-date reminder couldn't load teams: ${teamsError.message}`)
+    await recordHeartbeat(db, JOB, false, `couldn't load teams: ${teamsError.message}`)
+    await sendOpsAlert({ job: JOB, summary: "couldn't load the teams, so no reminders were sent", details: teamsError.message })
     return new Response(JSON.stringify({ error: 'could not load teams' }), {
       status: 500,
       headers: { ...corsHeaders, 'content-type': 'application/json' },
@@ -110,7 +112,48 @@ Deno.serve(async (req: Request) => {
     remindDueItems(db, 'actions', targetDateStr, appBaseUrl, teamNames, quietTeamIds),
   ])
 
-  return new Response(JSON.stringify({ ok: true, sent: { experiments, actions }, targetDate: targetDateStr }), {
+  const failures = [...experiments.failures, ...actions.failures]
+  if (failures.length > 0) {
+    await sendOpsAlert({
+      job: JOB,
+      summary: `${failures.length} due-date reminder${failures.length === 1 ? '' : 's'} failed to send`,
+      details: [...new Set(failures)].slice(0, 5).join('\n'),
+    })
+  }
+  await recordHeartbeat(
+    db,
+    JOB,
+    true,
+    `sent ${experiments.sent + actions.sent}, failed ${failures.length}, due ${targetDateStr}`
+  )
+
+  return new Response(JSON.stringify({ ok: true, sent: { experiments: experiments.sent, actions: actions.sent }, failed: failures.length, targetDate: targetDateStr }), {
     headers: { ...corsHeaders, 'content-type': 'application/json' },
   })
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
+
+  const cronSecret = Deno.env.get('CRON_SECRET')
+  if (!cronSecret || req.headers.get('x-cron-secret') !== cronSecret) {
+    return new Response(JSON.stringify({ error: 'unauthorized' }), {
+      status: 401,
+      headers: { ...corsHeaders, 'content-type': 'application/json' },
+    })
+  }
+
+  const db = makeDb()
+  try {
+    return await run(db)
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    console.error(`due-date reminder crashed: ${message}`)
+    await recordHeartbeat(db, JOB, false, `crashed: ${message}`)
+    await sendOpsAlert({ job: JOB, summary: 'crashed, so reminders may not have been sent', details: message })
+    return new Response(JSON.stringify({ error: 'reminder run failed' }), {
+      status: 500,
+      headers: { ...corsHeaders, 'content-type': 'application/json' },
+    })
+  }
 })
