@@ -52,6 +52,11 @@ export default function VisionReflectPage() {
     setGrounded(true)
   }
   const hasStarted = Object.values(answers).some((a) => a?.trim())
+  // Set by "Back to the meditation": shows it again even though they've been
+  // through it or started writing. This page stays mounted, so answers keep.
+  const [revisiting, setRevisiting] = useState(false)
+  // The app shell scrolls <main>, not the window, so reset it on each switch.
+  const scrollToTop = () => document.querySelector('main')?.scrollTo({ top: 0 })
   const meditationPrompt = resolveMeditationPrompt(sessionData?.session.framing as { meditationPrompt?: string | null } | undefined)
 
   const setAnswer = (id: string) => (ev: React.ChangeEvent<HTMLTextAreaElement>) =>
@@ -98,7 +103,19 @@ export default function VisionReflectPage() {
   // Wait for the session so the facilitator's prompt (or the lack of one) is
   // known before anything renders, instead of flashing the questions first.
   if (sessionLoading) return <LoadingScreen />
-  if (meditationPrompt && !grounded && !hasStarted) return <VisionGroundingStep prompt={meditationPrompt} onReady={markGrounded} />
+  if (meditationPrompt && (revisiting || (!grounded && !hasStarted))) {
+    return (
+      <VisionGroundingStep
+        prompt={meditationPrompt}
+        returning={revisiting}
+        onReady={() => {
+          setRevisiting(false)
+          markGrounded()
+          scrollToTop()
+        }}
+      />
+    )
+  }
 
   return (
     <>
@@ -108,6 +125,20 @@ export default function VisionReflectPage() {
         subline="Your answers will be visible to your teammates once submitted, alongside the synthesized summary. That's what gives the vision its texture."
       />
       <div className="mx-auto flex max-w-xl flex-col gap-5 px-6 py-10">
+        {meditationPrompt && (
+          <button
+            type="button"
+            onClick={() => {
+              setRevisiting(true)
+              scrollToTop()
+            }}
+            className="self-start text-[13px] font-semibold"
+            style={{ color: 'var(--color-eol-accent-label)' }}
+          >
+            &larr; Back to the meditation
+          </button>
+        )}
+
         <VisionFramingSummary sessionId={sessionId} />
 
         <div className="flex items-center gap-2">

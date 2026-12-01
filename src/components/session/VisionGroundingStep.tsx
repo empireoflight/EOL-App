@@ -4,7 +4,16 @@ import { Button } from '../shared/Button'
 // A short grounding moment before the vision questionnaire, in the same
 // night-sky look as the Friction Mitigator's "ground first" screen. The
 // facilitator supplies only the prompt; the guidance around it is fixed.
-export function VisionGroundingStep({ prompt, onReady }: { prompt: string; onReady: () => void }) {
+export function VisionGroundingStep({
+  prompt,
+  onReady,
+  returning = false,
+}: {
+  prompt: string
+  onReady: () => void
+  /** They came back from the questions, so there's nothing to "skip". */
+  returning?: boolean
+}) {
   return (
     <div className="min-h-full px-6 py-10" style={{ background: 'var(--color-eol-night)' }} role="region" aria-label="A moment to settle before you begin">
       <div className="mx-auto flex max-w-lg flex-col items-center gap-6 text-center">
@@ -41,18 +50,21 @@ export function VisionGroundingStep({ prompt, onReady }: { prompt: string; onRea
           <div className="text-[11px] font-semibold uppercase tracking-[0.12em]" style={{ color: 'var(--color-eol-gold-on-dark)' }}>
             Then
           </div>
-          <p className="m-0 text-[22px] leading-[1.4]" style={{ fontFamily: 'var(--font-display)', fontWeight: 400, color: 'var(--color-eol-heading-on-dark)' }}>
+          {/* A facilitator's prompt can be a sentence or a whole paragraph. */}
+          <p className={`m-0 ${prompt.length > 140 ? 'text-[18px] leading-[1.55]' : 'text-[22px] leading-[1.4]'}`} style={{ fontFamily: 'var(--font-display)', fontWeight: 400, color: 'var(--color-eol-heading-on-dark)' }}>
             {prompt}
           </p>
         </div>
 
         <div className="mt-2 flex w-full flex-col gap-2.5">
           <Button onClick={onReady} className="w-full">
-            I'm ready
+            {returning ? 'Back to my answers' : "I'm ready"}
           </Button>
-          <button type="button" onClick={onReady} className="text-center text-[12.5px]" style={{ color: 'var(--color-eol-on-dark-muted)' }}>
-            Skip for now
-          </button>
+          {!returning && (
+            <button type="button" onClick={onReady} className="text-center text-[12.5px]" style={{ color: 'var(--color-eol-on-dark-muted)' }}>
+              Skip for now
+            </button>
+          )}
         </div>
       </div>
     </div>
