@@ -10,10 +10,8 @@
 // bundling it into the Vite client would ship the key to the browser.
 
 import { GUIDE_VOICE_RULES, VISION_VOICE_RULES, findAiSpeak } from './voice.ts'
+import { requestText, type AnthropicCallOptions } from './anthropic.ts'
 import { normalizePersonalGuide, PERSONAL_GUIDE_STEPS, type PersonalDiscussionGuide } from './personalGuide.ts'
-
-const ANTHROPIC_API_URL = 'https://api.anthropic.com/v1/messages'
-const ANTHROPIC_VERSION = '2023-06-01'
 
 // Per spec §4: Sonnet for synthesis/vision-layout (reasoning + output quality
 // matter), a smaller/faster model for high-volume, low-reasoning tagging.
@@ -24,59 +22,12 @@ const MODELS = {
   visionLayout: 'claude-sonnet-5',
 } as const
 
-type AnthropicMessage = {
-  role: 'user' | 'assistant'
-  content: string
-}
-
-type AnthropicCallOptions = {
-  model: string
-  system?: string
-  messages: AnthropicMessage[]
-  maxTokens?: number
-}
-
-async function callAnthropic({ model, system, messages, maxTokens = 2048 }: AnthropicCallOptions): Promise<string> {
+function callAnthropic(options: AnthropicCallOptions): Promise<string> {
   const apiKey = Deno.env.get('ANTHROPIC_API_KEY')
   if (!apiKey) {
     throw new Error('ANTHROPIC_API_KEY is not set in this Edge Function environment')
   }
-
-  const body: Record<string, unknown> = {
-    model,
-    max_tokens: maxTokens,
-    messages,
-  }
-
-  if (system) {
-    // Prompt caching (spec §4) for the shared Reimagine/Do/Unlearn/Evolve
-    // framework language and tone guidelines — keeps repeated synthesis
-    // calls cheap at scale.
-    body.system = [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }]
-  }
-
-  const response = await fetch(ANTHROPIC_API_URL, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'x-api-key': apiKey,
-      'anthropic-version': ANTHROPIC_VERSION,
-    },
-    body: JSON.stringify(body),
-  })
-
-  if (!response.ok) {
-    const errorBody = await response.text()
-    throw new Error(`Anthropic API error (${response.status}): ${errorBody}`)
-  }
-
-  const data = await response.json()
-  const textBlock = data.content?.find((block: { type: string }) => block.type === 'text')
-  if (!textBlock) {
-    const blockTypes = (data.content ?? []).map((block: { type: string }) => block.type).join(', ') || 'none'
-    throw new Error(`Anthropic response contained no text block (stop_reason: ${data.stop_reason ?? 'unknown'}, blocks: ${blockTypes})`)
-  }
-  return textBlock.text as string
+  return requestText(apiKey, options)
 }
 
 function parseJsonResponse<T>(raw: string): T {
@@ -268,6 +219,34 @@ export type VisionLayout = {
   edges: VisionEdge[]
 }
 
+const stringList = { type: 'array', items: { type: 'string' } }
+
+function objectOf(properties: Record<string, unknown>): Record<string, unknown> {
+  return { type: 'object', additionalProperties: false, required: Object.keys(properties), properties }
+}
+
+const VISION_LAYOUT_SCHEMA = objectOf({
+  nodes: {
+    type: 'array',
+    items: objectOf({
+      id: { type: 'string' },
+      kind: { type: 'string', enum: ['north_star', 'pillar', 'practice', 'signal'] },
+      text: { type: 'string' },
+      x: { type: 'number' },
+      y: { type: 'number' },
+    }),
+  },
+  edges: { type: 'array', items: objectOf({ from: { type: 'string' }, to: { type: 'string' } }) },
+})
+
+const ALIGNMENT_GUIDE_SCHEMA = objectOf({
+  alignment: { type: 'string' },
+  disconnect: { type: 'string' },
+  uniquePerspectives: stringList,
+})
+
+const FRICTION_GUIDE_SCHEMA = objectOf({ summary: { type: 'string' }, talkingPoints: stringList })
+
 // Answers are stored keyed by internal question id ("building", or a
 // crypto.randomUUID() for a facilitator-added custom question — see
 // VisionStartPage.tsx) — neither is meaningful to the model on its own.
@@ -288,6 +267,8 @@ function labelAnswersByQuestion(questions: { id: string; prompt: string }[], par
 // draft is cleanest, and never fails the job: a failed rewrite just keeps the
 // best draft so far.
 const MAX_VOICE_REWRITES = 2
+// Rewrites are polish. Past this point the draft we have is kept as it is.
+const VOICE_REWRITE_CUTOFF_MS = 45_000
 
 type Revision<T> = { draft: T; hits: string[] }
 
@@ -306,11 +287,13 @@ function revisionNote<T>(revision: Revision<T> | undefined): string {
 
 async function withVoiceCheck<T>(generate: (revision?: Revision<T>) => Promise<T>, textsOf: (result: T) => string[]): Promise<T> {
   const flagged = (result: T) => [...new Set(textsOf(result).flatMap(findAiSpeak))]
+  const started = Date.now()
   let best = await generate()
   let hits = flagged(best)
   const initial = hits.length
 
   for (let round = 0; round < MAX_VOICE_REWRITES && hits.length > 0; round++) {
+    if (Date.now() - started > VOICE_REWRITE_CUTOFF_MS) break
     try {
       const next = await generate({ draft: best, hits })
       const nextHits = flagged(next)
@@ -343,9 +326,7 @@ export async function generateVisionLayout(input: {
     callAnthropicForJson<VisionLayout>({
       model: MODELS.visionLayout,
       system: FRAMEWORK_SYSTEM_PROMPT,
-      // Default 2048 truncates mid-JSON once north_star + pillar + practice +
-      // signal nodes are all requested (up to ~14 nodes plus edges).
-      maxTokens: 4096,
+      schema: VISION_LAYOUT_SCHEMA,
       messages: [
         {
           role: 'user',
@@ -408,6 +389,7 @@ export async function generateVisionAlignmentGuide(input: {
     callAnthropicForJson<VisionAlignmentGuide>({
       model: MODELS.synthesis,
       system: FRAMEWORK_SYSTEM_PROMPT,
+      schema: ALIGNMENT_GUIDE_SCHEMA,
       messages: [
         {
           role: 'user',
@@ -465,6 +447,7 @@ export async function generateFrictionDiscussionGuide(input: {
   return callAnthropicForJson<FrictionDiscussionGuide>({
     model: MODELS.synthesis,
     system: FRAMEWORK_SYSTEM_PROMPT,
+    schema: FRICTION_GUIDE_SCHEMA,
     messages: [
       {
         role: 'user',
@@ -505,7 +488,6 @@ export async function generatePersonalDiscussionGuide(input: {
     const raw = await callAnthropicForJson<unknown>({
       model: MODELS.synthesis,
       system: FRAMEWORK_SYSTEM_PROMPT,
-      maxTokens: 4096,
       messages: [
         {
           role: 'user',
@@ -587,7 +569,6 @@ export async function matchTeamProfiles(input: {
   const result = await callAnthropicForJson<{ matches: { id: string; score: number; reason: string }[] }>({
     model: MODELS.synthesis,
     system: FRAMEWORK_SYSTEM_PROMPT,
-    maxTokens: 4096,
     messages: [
       {
         role: 'user',

@@ -36,7 +36,7 @@ export function ReadinessBanner({
   const canGenerateNow = gateMet || allowBeforeGateMet
   return (
     <div
-      className="flex items-center justify-between gap-4 rounded-2xl border px-5 py-4"
+      className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border px-5 py-4"
       style={{ background: 'var(--color-eol-surface)', borderColor: 'var(--color-eol-border)' }}
     >
       <div className="text-sm" style={{ color: 'var(--color-eol-text-secondary)' }}>

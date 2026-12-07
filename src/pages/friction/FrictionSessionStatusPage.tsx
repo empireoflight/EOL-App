@@ -3,7 +3,8 @@ import { useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { supabase } from '../../lib/supabase'
 import { useAuth } from '../../hooks/useAuth'
-import { useConvergenceSession, useSynthesisJobPolling } from '../../hooks/useConvergenceSession'
+import { useConvergenceSession } from '../../hooks/useConvergenceSession'
+import { useGuideGeneration } from '../../hooks/useGuideGeneration'
 import { ReadinessBanner } from '../../components/session/ReadinessBanner'
 import { Card } from '../../components/shared/Card'
 import { Button } from '../../components/shared/Button'
@@ -111,13 +112,12 @@ export default function FrictionSessionStatusPage() {
   const { data: responses } = useFrictionResponses(sessionId, !!data?.session.discussion_guide)
   const { data: participantNames } = useFrictionParticipantNames(sessionId, !!data?.session.discussion_guide)
   const [error, setError] = useState('')
-  const [starting, setStarting] = useState(false)
   const [completing, setCompleting] = useState(false)
   const [copied, setCopied] = useState(false)
   const [outcomeDraft, setOutcomeDraft] = useState('')
   const [closing, setClosing] = useState(false)
 
-  const jobQuery = useSynthesisJobPolling(sessionId, data?.session.status)
+  const { generate, generating, problem } = useGuideGeneration({ sessionId, hasGuide: !!data?.session.discussion_guide })
 
   if (isLoading || !data) return <LoadingScreen />
 
@@ -127,35 +127,6 @@ export default function FrictionSessionStatusPage() {
   const nameFor = (id: string) => participantNames?.[id] ?? 'They'
   const initiatorResponse = responses?.find((r) => r.user_id === session.initiator_id)
   const otherResponses = (responses ?? []).filter((r) => r.user_id !== session.initiator_id)
-
-  const handleGenerate = async () => {
-    if (!supabase || !sessionId) return
-    setStarting(true)
-    setError('')
-    try {
-      const { data: job, error: jobError } = await supabase
-        .from('synthesis_jobs')
-        .insert({ session_id: sessionId })
-        .select()
-        .single()
-      if (jobError) throw jobError
-
-      await supabase.from('convergence_sessions').update({ status: 'synthesizing' }).eq('id', sessionId)
-
-      const { data: authData } = await supabase.auth.getSession()
-      const { error: invokeError } = await supabase.functions.invoke('process-synthesis-job', {
-        body: { jobId: job.id },
-        headers: { Authorization: `Bearer ${authData.session?.access_token}` },
-      })
-      if (invokeError) throw invokeError
-
-      refetch()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't generate the discussion guide.")
-    } finally {
-      setStarting(false)
-    }
-  }
 
   const handleMarkDiscussed = async () => {
     if (!supabase || !sessionId) return
@@ -213,9 +184,9 @@ export default function FrictionSessionStatusPage() {
     <>
       <PageHeader eyebrow="Unlearn" title="Friction session" />
       <div className="mx-auto flex max-w-xl flex-col gap-5 px-6 py-10">
-      {error && (
+      {(error || (problem && !session.discussion_guide)) && (
         <div className="rounded-lg border px-3 py-2 text-[12.5px]" style={{ borderColor: 'var(--color-eol-pink)', color: 'var(--color-eol-pink-strong)' }}>
-          {error}
+          {error || problem}
         </div>
       )}
 
@@ -226,8 +197,8 @@ export default function FrictionSessionStatusPage() {
           totalParticipants={totalParticipants}
           gateMet={gateMet}
           isFacilitator={isFacilitator}
-          onGenerate={handleGenerate}
-          generating={starting || session.status === 'synthesizing' || jobQuery.data?.status === 'running'}
+          onGenerate={generate}
+          generating={generating}
         />
       )}
 

@@ -1,6 +1,6 @@
 // Worker for synthesis_jobs (spec §16/§7). Never invoked inline with a page
 // request — the client inserts a `queued` job row, then calls this function,
-// then polls the row (see useSynthesisJobPolling). For vision, this is the
+// then polls the row (see useGuideGeneration). For vision, this is the
 // only place tier-1 reflection content is read across users to produce the
 // tier-4 layout/alignment guide. For friction, it only ever reads content
 // that already cleared the simultaneous-reveal gate (tier-4 authored
@@ -42,6 +42,25 @@ function defaultVisionQuestions(horizon: string | null): { id: string; prompt: s
     { id: 'negative_space', prompt: "What's gone that's here today? (a meeting, a tension, a way of working, a feeling)" },
     { id: 'anchors', prompt: "What matters most about how we get there? What wouldn't you trade away even for a better outcome?" },
   ]
+}
+
+// The hosting platform kills a function that runs too long, and a killed
+// function never records that it failed, which leaves the screen waiting
+// forever. Giving up ourselves first means the failure is always written down.
+const GENERATION_LIMIT_MS = 120_000
+
+function withTimeLimit<T>(work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('generation took too long')), GENERATION_LIMIT_MS)
+  })
+  return Promise.race([work, limit]).finally(() => clearTimeout(timer))
+}
+
+// supabase-js reports a failed write in the result instead of throwing, so an
+// unchecked write could leave nothing saved while the job reads "succeeded".
+function mustSave({ error }: { error: { message: string } | null }) {
+  if (error) throw new Error(`could not save: ${error.message}`)
 }
 
 Deno.serve(async (req: Request) => {
@@ -126,11 +145,6 @@ Deno.serve(async (req: Request) => {
         ((session.framing as Record<string, unknown>)?.questions as { id: string; prompt: string }[] | undefined) ??
         defaultVisionQuestions(horizon)
 
-      const [layout, alignmentGuide] = await Promise.all([
-        generateVisionLayout({ teamName: team?.name ?? 'This team', horizon, questions, participantAnswers }),
-        generateVisionAlignmentGuide({ teamName: team?.name ?? 'This team', questions, participantAnswers }),
-      ])
-
       const { data: existingVision } = await db
         .from('visions')
         .select('id, status')
@@ -144,16 +158,27 @@ Deno.serve(async (req: Request) => {
         throw new Error('this vision has already been committed. Start a new vision session to revise it')
       }
 
+      const [layout, alignmentGuide] = await withTimeLimit(
+        Promise.all([
+          generateVisionLayout({ teamName: team?.name ?? 'This team', horizon, questions, participantAnswers }),
+          generateVisionAlignmentGuide({ teamName: team?.name ?? 'This team', questions, participantAnswers }),
+        ])
+      )
+      // Never replace a good canvas with an empty one.
+      if (!layout.nodes.some((n) => n.kind === 'north_star')) throw new Error('generated layout has no north star')
+
       if (existingVision) {
-        await db.from('visions').update({ layout, alignment_guide: alignmentGuide }).eq('id', existingVision.id)
+        mustSave(await db.from('visions').update({ layout, alignment_guide: alignmentGuide }).eq('id', existingVision.id))
       } else {
-        await db.from('visions').insert({
-          team_id: session.team_id,
-          session_id: session.id,
-          layout,
-          alignment_guide: alignmentGuide,
-          created_by: session.initiator_id,
-        })
+        mustSave(
+          await db.from('visions').insert({
+            team_id: session.team_id,
+            session_id: session.id,
+            layout,
+            alignment_guide: alignmentGuide,
+            created_by: session.initiator_id,
+          })
+        )
       }
     } else {
       // friction — synthesis only ever runs on content that already
@@ -173,18 +198,20 @@ Deno.serve(async (req: Request) => {
 
       const topic = (session.framing as Record<string, unknown>)?.topic as string | undefined
 
-      const discussionGuide = await generateFrictionDiscussionGuide({
-        teamName: team?.name ?? 'This team',
-        topic: topic ?? 'something the team wanted to talk through',
-        // Each row has `needs` (current) or `problem_summary` (saved before it
-        // was replaced); only the answers that exist go to the model.
-        responses: responses.map((r) => Object.fromEntries(Object.entries(r).filter(([, v]) => typeof v === 'string' && v.trim()))),
-      })
+      const discussionGuide = await withTimeLimit(
+        generateFrictionDiscussionGuide({
+          teamName: team?.name ?? 'This team',
+          topic: topic ?? 'something the team wanted to talk through',
+          // Each row has `needs` (current) or `problem_summary` (saved before it
+          // was replaced); only the answers that exist go to the model.
+          responses: responses.map((r) => Object.fromEntries(Object.entries(r).filter(([, v]) => typeof v === 'string' && v.trim()))),
+        })
+      )
 
-      await db.from('convergence_sessions').update({ discussion_guide: discussionGuide }).eq('id', session.id)
+      mustSave(await db.from('convergence_sessions').update({ discussion_guide: discussionGuide }).eq('id', session.id))
     }
 
-    await db.from('convergence_sessions').update({ status: 'guide_ready' }).eq('id', session.id)
+    mustSave(await db.from('convergence_sessions').update({ status: 'guide_ready' }).eq('id', session.id))
 
     const { data: participants } = await db
       .from('session_participants')
@@ -217,9 +244,18 @@ Deno.serve(async (req: Request) => {
       .from('synthesis_jobs')
       .update({ status: 'failed', error: message, completed_at: new Date().toISOString() })
       .eq('id', jobId)
-    // Fall back to `ready` so the facilitator can retry (spec §16: surface a
+    // Put the session back so the facilitator can retry (spec §16: surface a
     // clear error rather than failing silently; retry is a manual re-invoke).
-    await db.from('convergence_sessions').update({ status: 'ready' }).eq('id', job.session_id)
+    // If a guide already exists it is still good, so the session goes back to
+    // `guide_ready` and the team keeps seeing it.
+    const [{ data: vision }, { data: current }] = await Promise.all([
+      db.from('visions').select('id').eq('session_id', job.session_id).limit(1).maybeSingle(),
+      db.from('convergence_sessions').select('discussion_guide').eq('id', job.session_id).maybeSingle(),
+    ])
+    await db
+      .from('convergence_sessions')
+      .update({ status: vision || current?.discussion_guide ? 'guide_ready' : 'ready' })
+      .eq('id', job.session_id)
 
     return new Response(JSON.stringify({ error: message }), {
       status: 500,

@@ -1,7 +1,5 @@
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { useQueryClient } from '@tanstack/react-query'
-import { supabase } from '../../lib/supabase'
 import {
   useTeamVision,
   useSaveVisionLayout,
@@ -10,7 +8,8 @@ import {
   useSendVisionForApproval,
   useReviseVision,
 } from '../../hooks/useVision'
-import { useConvergenceSession, useOpenVisionSession, useSynthesisJobPolling, useLatestGuideCompletion } from '../../hooks/useConvergenceSession'
+import { useConvergenceSession, useOpenVisionSession, useLatestGuideCompletion } from '../../hooks/useConvergenceSession'
+import { useGuideGeneration } from '../../hooks/useGuideGeneration'
 import { useTeam, useTeamMembers } from '../../hooks/useMyTeams'
 import { alignmentLabels } from '../../lib/teamType'
 import { useAuth } from '../../hooks/useAuth'
@@ -316,66 +315,11 @@ function RawAnswers({ sessionId }: { sessionId: string | null }) {
 // (facilitator inviting more people after generating is a real case —
 // accept_team_invite adds them to the still-open session, so both spots
 // need this, not two copies that can drift apart).
-function useVisionSessionProgress(sessionId: string, teamId: string | undefined) {
-  const queryClient = useQueryClient()
-  const { data, isLoading, refetch } = useConvergenceSession(sessionId)
-  const jobQuery = useSynthesisJobPolling(sessionId, data?.session.status, teamId)
-  const [error, setError] = useState('')
-  const [starting, setStarting] = useState(false)
+function useVisionSessionProgress(sessionId: string, teamId: string | undefined, hasGuide: boolean) {
+  const { data, isLoading } = useConvergenceSession(sessionId)
+  const { generate, generating, problem } = useGuideGeneration({ sessionId, teamId, hasGuide })
 
-  const handleGenerate = async () => {
-    if (!supabase) return
-    setStarting(true)
-    setError('')
-    try {
-      const { data: job, error: jobError } = await supabase
-        .from('synthesis_jobs')
-        .insert({ session_id: sessionId })
-        .select()
-        .single()
-      if (jobError) throw jobError
-
-      await supabase.from('convergence_sessions').update({ status: 'synthesizing' }).eq('id', sessionId)
-
-      const { data: authData } = await supabase.auth.getSession()
-      const { error: invokeError } = await supabase.functions.invoke('process-synthesis-job', {
-        body: { jobId: job.id },
-        headers: { Authorization: `Bearer ${authData.session?.access_token}` },
-      })
-      if (invokeError) {
-        // The edge function never got to run — its own failure path (which
-        // falls back to 'ready') never fires either, so without this the
-        // session gets stuck at 'synthesizing' forever with no retry path.
-        await supabase.from('convergence_sessions').update({ status: 'ready' }).eq('id', sessionId)
-        throw invokeError
-      }
-
-      // VisionHomePage's canvas gate (blockedFromCanvas) also reads
-      // useOpenVisionSession, useTeamVision, and useLatestGuideCompletion —
-      // three separate query-cache entries this function never touches.
-      // Refetching only convergence-session left those stale, so the page
-      // would briefly compute an inconsistent combination of fresh/stale
-      // signals (canvas flashing in, then blockedFromCanvas re-locking once
-      // one of the others caught up on its own schedule). Invalidate the
-      // whole cluster together so they land in the same render.
-      await refetch()
-      if (teamId) queryClient.invalidateQueries({ queryKey: ['vision', teamId] })
-      queryClient.invalidateQueries({ queryKey: ['open-vision-session', teamId] })
-      queryClient.invalidateQueries({ queryKey: ['latest-guide-completion', sessionId] })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't start synthesis.")
-    } finally {
-      setStarting(false)
-    }
-  }
-
-  return {
-    data,
-    isLoading,
-    error,
-    handleGenerate,
-    generating: starting || data?.session.status === 'synthesizing' || jobQuery.data?.status === 'running',
-  }
+  return { data, isLoading, error: problem, handleGenerate: generate, generating }
 }
 
 // Pre-guide in-progress view — no canvas exists yet, so this is the whole
@@ -386,7 +330,7 @@ function useVisionSessionProgress(sessionId: string, teamId: string | undefined)
 function VisionSessionProgress({ teamId, sessionId, canManage }: { teamId: string | undefined; sessionId: string; canManage: boolean }) {
   const { user } = useAuth()
   const navigate = useNavigate()
-  const { data, isLoading, error, handleGenerate, generating } = useVisionSessionProgress(sessionId, teamId)
+  const { data, isLoading, error, handleGenerate, generating } = useVisionSessionProgress(sessionId, teamId, false)
 
   if (isLoading || !data) return <LoadingScreen />
 
@@ -462,14 +406,13 @@ function VisionStatusPanel({
   const { user } = useAuth()
   const navigate = useNavigate()
   const [collapsed, setCollapsed] = useState(false)
-  const { data, isLoading, error, handleGenerate, generating } = useVisionSessionProgress(sessionId, teamId)
+  const { data, isLoading, error, handleGenerate, generating } = useVisionSessionProgress(sessionId, teamId, true)
   const sendForApproval = useSendVisionForApproval(vision.id, teamId)
 
   if (isLoading || !data) return <LoadingScreen />
 
-  const { session, participants, submittedCount, totalParticipants, gateMet, participantNames, participantAvatarUrls } = data
+  const { participants, submittedCount, totalParticipants, gateMet, participantNames, participantAvatarUrls } = data
   const myParticipant = participants.find((p) => p.user_id === user?.id)
-  const regenerate = session.status === 'guide_ready'
 
   return (
     <Card>
@@ -515,16 +458,13 @@ function VisionStatusPanel({
               className="self-start rounded-lg px-4 py-2 text-[13px] font-semibold disabled:opacity-60"
               style={{ background: 'var(--color-eol-accent)', color: 'var(--color-eol-ink)' }}
             >
-              {generating
-                ? regenerate
-                  ? 'Regenerating…'
-                  : 'Generating…'
-                : regenerate
-                  ? 'Regenerate discussion guide'
-                  : !gateMet
-                    ? 'Generate now anyway'
-                    : 'Generate discussion guide'}
+              {generating ? 'Regenerating…' : 'Regenerate discussion guide'}
             </button>
+          )}
+          {canManage && generating && (
+            <div className="-mt-2 text-[12px]" style={{ color: 'var(--color-eol-text-faint)' }}>
+              This usually takes under a minute. The current canvas stays up until the new one is ready.
+            </div>
           )}
           {gateMet && !canManage && (
             <div className="text-[13px]" style={{ color: 'var(--color-eol-text-faint)' }}>
@@ -646,7 +586,9 @@ export default function VisionHomePage() {
   const canManage = isTeamFacilitator || (!!vision && vision.created_by === user?.id)
 
   // The only reason nobody should see the canvas, facilitator included: no
-  // guide exists yet for the currently open session. Also covers a stale
+  // guide exists yet for the currently open session. Judged by whether the
+  // canvas exists, not by session status, so a regeneration that is running or
+  // failed never takes it off the screen. Also covers a stale
   // vision left over from an earlier committed cycle (visions.team_id has no
   // uniqueness) — this is the only "in progress" messaging on this page now,
   // the old separate status page is gone.
@@ -662,7 +604,7 @@ export default function VisionHomePage() {
   const guideStale =
     !!lastGuideCompletedAt &&
     (openSessionData?.participants ?? []).some((p) => p.submitted_at && new Date(p.submitted_at) > new Date(lastGuideCompletedAt))
-  const blockedFromCanvas = !!openSession && openSession.status !== 'guide_ready'
+  const blockedFromCanvas = !!openSession && openSession.status !== 'guide_ready' && vision?.session_id !== openSession.id
   if (blockedFromCanvas) {
     return (
       <>

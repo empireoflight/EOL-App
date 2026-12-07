@@ -1,8 +1,8 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { supabase } from '../lib/supabase'
 import { useAuth } from './useAuth'
 import type { ConvergenceSession, SessionParticipant } from '../lib/types'
-import { isReadinessGateMet, type SessionStatus } from '../lib/sessionStateMachine'
+import { isReadinessGateMet } from '../lib/sessionStateMachine'
 
 export type ParticipantWithIdentity = SessionParticipant & {
   name?: string
@@ -202,50 +202,6 @@ export function useOpenVisionSession(teamId: string | undefined) {
       return sessions.find((s) => !committedSessionIds.has(s.id)) ?? null
     },
     enabled: !!teamId,
-  })
-}
-
-/**
- * Polls while synthesis is running — a deliberate, scoped use of refetchInterval,
- * distinct from the refetchOnWindowFocus culprit disabled globally (spec §17).
- *
- * `teamId` is optional and vision-only: VisionHomePage's canvas gate also
- * depends on useOpenVisionSession/useTeamVision/useLatestGuideCompletion,
- * three query-cache entries this hook otherwise wouldn't touch — leaving
- * them stale while only convergence-session refreshes is what caused the
- * canvas to flash in and then re-lock (one signal fresh, others not, until
- * each caught up on its own schedule). Friction's call site has no
- * equivalent state and passes nothing here, same as before.
- */
-export function useSynthesisJobPolling(sessionId: string | undefined, status: SessionStatus | undefined, teamId?: string) {
-  const queryClient = useQueryClient()
-  return useQuery({
-    queryKey: ['synthesis-job', sessionId],
-    queryFn: async () => {
-      if (!supabase) throw new Error('Supabase is not configured')
-      const { data, error } = await supabase
-        .from('synthesis_jobs')
-        .select('*')
-        .eq('session_id', sessionId as string)
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle()
-      if (error) throw error
-      if (data?.status === 'succeeded' || data?.status === 'failed') {
-        queryClient.invalidateQueries({ queryKey: ['convergence-session', sessionId] })
-        if (teamId) {
-          queryClient.invalidateQueries({ queryKey: ['vision', teamId] })
-          queryClient.invalidateQueries({ queryKey: ['open-vision-session', teamId] })
-          queryClient.invalidateQueries({ queryKey: ['latest-guide-completion', sessionId] })
-        }
-      }
-      return data
-    },
-    enabled: !!sessionId && status === 'synthesizing',
-    refetchInterval: (query) => {
-      const job = query.state.data
-      return job?.status === 'queued' || job?.status === 'running' ? 2000 : false
-    },
   })
 }
 
