@@ -10,6 +10,7 @@ import { Card } from '../../components/shared/Card'
 import { PageHeader } from '../../components/shared/PageHeader'
 import { TierBadge } from '../../components/shared/TierBadge'
 import { VisionFramingSummary } from '../../components/session/VisionFramingSummary'
+import { CurrentVisionCard } from '../../components/session/CurrentVisionCard'
 import { VisionGroundingStep } from '../../components/session/VisionGroundingStep'
 import { LoadingScreen } from '../../components/shared/LoadingScreen'
 import { resolveMeditationPrompt } from '../../lib/meditation'
@@ -57,6 +58,8 @@ export default function VisionReflectPage() {
   const [revisiting, setRevisiting] = useState(false)
   // The app shell scrolls <main>, not the window, so reset it on each switch.
   const scrollToTop = () => document.querySelector('main')?.scrollTo({ top: 0 })
+  // Set when this session is a new version of a vision the team already has.
+  const basedOnVisionId = (sessionData?.session.framing as { basedOnVisionId?: string } | undefined)?.basedOnVisionId
   const meditationPrompt = resolveMeditationPrompt(sessionData?.session.framing as { meditationPrompt?: string | null } | undefined)
 
   const setAnswer = (id: string) => (ev: React.ChangeEvent<HTMLTextAreaElement>) =>
@@ -140,6 +143,7 @@ export default function VisionReflectPage() {
         )}
 
         <VisionFramingSummary sessionId={sessionId} />
+        {basedOnVisionId && <CurrentVisionCard visionId={basedOnVisionId} />}
 
         <div className="flex items-center gap-2">
           <TierBadge tier={4} />

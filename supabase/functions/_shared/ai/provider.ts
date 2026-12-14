@@ -11,6 +11,7 @@
 
 import { GUIDE_VOICE_RULES, VISION_VOICE_RULES, findAiSpeak } from './voice.ts'
 import { requestText, type AnthropicCallOptions } from './anthropic.ts'
+import { describeCurrentVision, GUIDE_REFRESH_INSTRUCTIONS, LAYOUT_REFRESH_INSTRUCTIONS, type CurrentVision } from './visionContext.ts'
 import { normalizePersonalGuide, PERSONAL_GUIDE_STEPS, type PersonalDiscussionGuide } from './personalGuide.ts'
 
 // Per spec §4: Sonnet for synthesis/vision-layout (reasoning + output quality
@@ -320,6 +321,8 @@ export async function generateVisionLayout(input: {
   // One entry per participant — a team synthesis needs everyone's answers,
   // not one person's, to find the shared north star.
   participantAnswers: Record<string, string>[]
+  // Set when the team is refreshing a vision they already have.
+  currentVision?: CurrentVision
 }): Promise<VisionLayout> {
   const labeledAnswers = labelAnswersByQuestion(input.questions, input.participantAnswers)
   const generate = (revision?: Revision<VisionLayout>) =>
@@ -335,6 +338,7 @@ export async function generateVisionLayout(input: {
             `Individual vision-session answers, one entry per participant (tier-1, about to be aggregated), ` +
             `keyed by the question each one answers:\n` +
             JSON.stringify(labeledAnswers, null, 2) +
+            (input.currentVision ? `\n\n${describeCurrentVision(input.currentVision)}\n\n${LAYOUT_REFRESH_INSTRUCTIONS}` : '') +
             `\n\n${VISION_VOICE_RULES}\n\n` +
             `Draft a vision layout with four kinds of nodes:\n` +
             `- One "north_star" node: one or two full sentences (a subject and a verb in each), 35 words at ` +
@@ -382,6 +386,8 @@ export async function generateVisionAlignmentGuide(input: {
   // Deliberately unlabeled by real name — "Participant 1/2/3" — the model
   // doesn't need identity to describe where answers converge or diverge.
   participantAnswers: Record<string, string>[]
+  // Set when the team is refreshing a vision they already have.
+  currentVision?: CurrentVision
 }): Promise<VisionAlignmentGuide> {
   const labeledAnswers = labelAnswersByQuestion(input.questions, input.participantAnswers)
   const labeled = labeledAnswers.map((answers, i) => ({ participant: `Participant ${i + 1}`, answers }))
@@ -396,6 +402,7 @@ export async function generateVisionAlignmentGuide(input: {
           content:
             `Team: ${input.teamName}\n\nIndividual vision-session answers, one entry per participant:\n` +
             JSON.stringify(labeled, null, 2) +
+            (input.currentVision ? `\n\n${describeCurrentVision(input.currentVision)}\n\n${GUIDE_REFRESH_INSTRUCTIONS}` : '') +
             `\n\n${VISION_VOICE_RULES}\n\n` +
             `Write two short paragraphs (2-3 sentences each): where the team's answers genuinely converge, ` +
             `and where there's a real disconnect worth naming (different readings of the same idea, tension ` +

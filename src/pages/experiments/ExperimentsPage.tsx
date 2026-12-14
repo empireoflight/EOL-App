@@ -3,7 +3,7 @@ import { useLocation, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '../../lib/supabase'
 import { useAuth } from '../../hooks/useAuth'
-import { useTeamVision } from '../../hooks/useVision'
+import { useActiveVision } from '../../hooks/useVision'
 import { useTeamMembers } from '../../hooks/useMyTeams'
 import { Card } from '../../components/shared/Card'
 import { Button } from '../../components/shared/Button'
@@ -122,7 +122,7 @@ export default function ExperimentsPage() {
   const location = useLocation()
   const { user } = useAuth()
   const queryClient = useQueryClient()
-  const { data: vision } = useTeamVision(teamId)
+  const { data: vision } = useActiveVision(teamId)
   const { data: members } = useTeamMembers(teamId)
   const { data: experiments, isLoading: experimentsLoading } = useExperiments(teamId)
   const { data: actions, isLoading: actionsLoading } = useActions(teamId)

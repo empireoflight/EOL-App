@@ -158,10 +158,30 @@ Deno.serve(async (req: Request) => {
         throw new Error('this vision has already been committed. Start a new vision session to revise it')
       }
 
+      // A refresh of an existing vision (framing.basedOnVisionId, set when a
+      // facilitator starts a new version) builds on that vision instead of
+      // starting from nothing. It has to belong to this team and have been sent
+      // for commitment at least once.
+      const basedOnVisionId = (session.framing as Record<string, unknown>)?.basedOnVisionId as string | undefined
+      let baseVision: { id: string; version: number; nodes: { kind: string; text: string }[] } | undefined
+      if (basedOnVisionId) {
+        const { data: base } = await db
+          .from('visions')
+          .select('id, team_id, version, status, layout')
+          .eq('id', basedOnVisionId)
+          .maybeSingle()
+        if (!base || base.team_id !== session.team_id || base.status === 'draft') {
+          throw new Error('the vision this new version builds on could not be found')
+        }
+        const baseNodes = ((base.layout as { nodes?: { kind: string; text: string }[] } | null)?.nodes ?? []).map((n) => ({ kind: n.kind, text: n.text }))
+        baseVision = { id: base.id, version: base.version, nodes: baseNodes }
+      }
+      const currentVision = baseVision && { version: baseVision.version, nodes: baseVision.nodes }
+
       const [layout, alignmentGuide] = await withTimeLimit(
         Promise.all([
-          generateVisionLayout({ teamName: team?.name ?? 'This team', horizon, questions, participantAnswers }),
-          generateVisionAlignmentGuide({ teamName: team?.name ?? 'This team', questions, participantAnswers }),
+          generateVisionLayout({ teamName: team?.name ?? 'This team', horizon, questions, participantAnswers, currentVision }),
+          generateVisionAlignmentGuide({ teamName: team?.name ?? 'This team', questions, participantAnswers, currentVision }),
         ])
       )
       // Never replace a good canvas with an empty one.
@@ -177,6 +197,7 @@ Deno.serve(async (req: Request) => {
             layout,
             alignment_guide: alignmentGuide,
             created_by: session.initiator_id,
+            ...(baseVision ? { version: baseVision.version + 1, previous_vision_id: baseVision.id } : {}),
           })
         )
       }

@@ -3,7 +3,7 @@ import { useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { supabase } from '../../lib/supabase'
 import { getWeekStart } from '../../lib/week'
-import { useTeamVision } from '../../hooks/useVision'
+import { useActiveVision } from '../../hooks/useVision'
 import { useTeamMembers } from '../../hooks/useMyTeams'
 import { Card } from '../../components/shared/Card'
 import { Button } from '../../components/shared/Button'
@@ -120,7 +120,7 @@ function formatDate(isoDate: string | null): string {
 
 export default function StatusSummaryPage() {
   const { teamId } = useParams<{ teamId: string }>()
-  const { data: vision, isLoading: visionLoading } = useTeamVision(teamId)
+  const { data: vision, isLoading: visionLoading } = useActiveVision(teamId)
   const { data: members } = useTeamMembers(teamId)
   const { data: openItems, isLoading: openItemsLoading } = useOpenDoItems(teamId)
   const { data: frictionSessions, isLoading: frictionLoading } = useFrictionSessionsThisWeek(teamId)

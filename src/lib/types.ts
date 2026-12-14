@@ -143,6 +143,21 @@ export type Vision = {
   created_by: string
   created_at: string
   committed_at: string | null
+  // 1 for the first vision; each refresh is a new row one higher, linked back
+  // to the one it builds on.
+  version: number
+  previous_vision_id: string | null
+}
+
+// What a teammate asked to change while the vision was out for commitment.
+// Only the team's facilitators and the person who wrote it can read these.
+export type VisionChangeRequest = {
+  id: string
+  vision_id: string
+  user_id: string
+  message: string
+  created_at: string
+  resolved_at: string | null
 }
 
 export type VisionCommitment = {

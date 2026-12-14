@@ -1,7 +1,7 @@
 import { Link, useParams, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { supabase } from '../../lib/supabase'
-import { useTeamVision } from '../../hooks/useVision'
+import { useActiveVision } from '../../hooks/useVision'
 import { useTeamFrictionSessions, useMyPendingVisionSession, useOpenVisionSession } from '../../hooks/useConvergenceSession'
 import { Card } from '../../components/shared/Card'
 import { Button } from '../../components/shared/Button'
@@ -76,7 +76,7 @@ function useLatestNarrative(teamId: string | undefined) {
 export default function TeamHomePage() {
   const { teamId } = useParams<{ teamId: string }>()
   const navigate = useNavigate()
-  const { data: vision, isLoading } = useTeamVision(teamId)
+  const { data: vision, isLoading } = useActiveVision(teamId)
   const { data: experiments } = useTeamExperiments(teamId)
   const { data: actions } = useTeamActions(teamId)
   const { data: frictionSessions } = useTeamFrictionSessions(teamId)

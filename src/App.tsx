@@ -22,6 +22,7 @@ import VisionStartPage from './pages/vision/VisionStartPage'
 import VisionReflectPage from './pages/vision/VisionReflectPage'
 import VisionHomePage from './pages/vision/VisionHomePage'
 import VisionCommitPage from './pages/vision/VisionCommitPage'
+import VisionVersionPage from './pages/vision/VisionVersionPage'
 import ExperimentsPage from './pages/experiments/ExperimentsPage'
 import PulseCheckPage from './pages/checkin/PulseCheckPage'
 import RollupPage from './pages/rollup/RollupPage'
@@ -62,6 +63,7 @@ function App() {
           <Route path="vision/start" element={<VisionStartPage />} />
           <Route path="vision/sessions/:sessionId/reflect" element={<VisionReflectPage />} />
           <Route path="vision/commit" element={<VisionCommitPage />} />
+          <Route path="vision/versions/:visionId" element={<VisionVersionPage />} />
           <Route path="vision" element={<VisionHomePage />} />
           <Route path="experiments" element={<ExperimentsPage />} />
           <Route path="pulse" element={<PulseCheckPage />} />

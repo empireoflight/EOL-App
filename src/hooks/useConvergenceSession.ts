@@ -171,7 +171,8 @@ export function useMyPendingFrictionSessions(teamId: string | undefined) {
 }
 
 // Returns the team's currently open vision session, if any — a session that
-// isn't closed and whose vision (if generated yet) hasn't been committed.
+// isn't closed and whose vision (if generated yet) hasn't been sent out for
+// commitment.
 // Used to stop a second "Start a vision session" click from spawning a
 // parallel, redundant session while one is already in progress: this was
 // the actual cause of "it's having us all start over" (a real incident —
@@ -197,9 +198,13 @@ export function useOpenVisionSession(teamId: string | undefined) {
         .select('session_id, status')
         .in('session_id', sessions.map((s) => s.id))
       if (visionsError) throw visionsError
-      const committedSessionIds = new Set((visions ?? []).filter((v) => v.status === 'committed').map((v) => v.session_id))
+      // A session is done once its vision has been sent out, not only once it's
+      // committed: a version that never reached everyone would otherwise come
+      // back as "open" the moment a newer version replaced it, and block
+      // starting the next one.
+      const finishedSessionIds = new Set((visions ?? []).filter((v) => v.status !== 'draft').map((v) => v.session_id))
 
-      return sessions.find((s) => !committedSessionIds.has(s.id)) ?? null
+      return sessions.find((s) => !finishedSessionIds.has(s.id)) ?? null
     },
     enabled: !!teamId,
   })

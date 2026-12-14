@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { supabase } from '../../lib/supabase'
 import { useAuth } from '../../hooks/useAuth'
-import { useOpenVisionSession } from '../../hooks/useConvergenceSession'
-import { getVisionQuestions, type VisionQuestion } from '../../lib/visionQuestions'
+import { useConvergenceSession, useOpenVisionSession } from '../../hooks/useConvergenceSession'
+import { useTeamVisions } from '../../hooks/useVision'
+import { pickActiveVision } from '../../lib/visionVersions'
+import { getRefreshQuestions, getVisionQuestions, type VisionQuestion } from '../../lib/visionQuestions'
 import { TeamInvitePanel } from '../../components/team/TeamInvitePanel'
 import { Button } from '../../components/shared/Button'
 import { Input } from '../../components/shared/Input'
@@ -88,8 +90,20 @@ export default function VisionStartPage() {
   // pure derivation instead of syncing state via an effect.
   const [manualStep, setManualStep] = useState<Step | null>(null)
   const step = manualStep ?? 'framing'
-  const [scope, setScope] = useState('')
-  const [horizon, setHorizon] = useState(HORIZONS[1])
+  // A team that has already sent a vision out is starting a new version of it
+  // (?basedOn=<vision id>, or the current vision when the link has none). The
+  // scope and horizon start from what the last session used.
+  const [searchParams] = useSearchParams()
+  const { data: visions, isLoading: visionsLoading } = useTeamVisions(teamId)
+  const sentVisions = (visions ?? []).filter((v) => v.status !== 'draft')
+  const basedOn = sentVisions.find((v) => v.id === searchParams.get('basedOn')) ?? (pickActiveVision(sentVisions) ?? null)
+  const { data: basedOnSession, isLoading: basedOnSessionLoading } = useConvergenceSession(basedOn?.session_id ?? undefined)
+  const previousFraming = basedOnSession?.session.framing as { scope?: string; horizon?: string | null } | undefined
+  const [scopeInput, setScope] = useState<string | null>(null)
+  const [horizonInput, setHorizon] = useState<string | null>(null)
+  const scope = scopeInput ?? previousFraming?.scope ?? ''
+  const horizon = horizonInput ?? (previousFraming && previousFraming.horizon !== undefined ? (previousFraming.horizon ?? NO_HORIZON) : HORIZONS[1])
+  const defaultQuestions = (h: string | null) => (basedOn ? getRefreshQuestions(h) : getVisionQuestions(h))
   const [whyNow, setWhyNow] = useState('')
   const [meditationPrompt, setMeditationPrompt] = useState(DEFAULT_MEDITATION_PROMPT)
   const [questions, setQuestions] = useState<VisionQuestion[]>([])
@@ -128,7 +142,14 @@ export default function VisionStartPage() {
           session_type: 'vision',
           status: 'collecting',
           initiator_id: user.id,
-          framing: { scope, horizon: horizon || null, whyNow, meditationPrompt: meditationPrompt.trim(), questions },
+          framing: {
+            scope,
+            horizon: horizon || null,
+            whyNow,
+            meditationPrompt: meditationPrompt.trim(),
+            questions,
+            ...(basedOn ? { basedOnVisionId: basedOn.id } : {}),
+          },
         })
         .select()
         .single()
@@ -165,18 +186,24 @@ export default function VisionStartPage() {
 
   if (step === null || !teamId) return null
 
-  if (openSessionLoading || openSession) return <LoadingScreen />
+  if (openSessionLoading || openSession || visionsLoading || basedOnSessionLoading) return <LoadingScreen />
 
   if (step === 'framing') {
     return (
       <>
-        <PageHeader eyebrow="Reimagine · Start a vision" title="Start a vision session" subline="A little framing first, so everyone answers at the same altitude." />
+        <PageHeader eyebrow={basedOn ? 'Reimagine · New version' : 'Reimagine · Start a vision'}
+          title={basedOn ? 'Start a new version of the vision' : 'Start a vision session'}
+          subline={
+            basedOn
+              ? 'Everyone will see the current vision as they reflect, then answer a fresh set of questions. The current vision stays in effect until the new one is committed.'
+              : 'A little framing first, so everyone answers at the same altitude.'
+          } />
         <div className="mx-auto flex max-w-xl flex-col gap-5 px-6 py-10">
           <Card>
             <form
               onSubmit={(ev) => {
                 ev.preventDefault()
-                setQuestions(getVisionQuestions(horizon || null))
+                setQuestions(defaultQuestions(horizon || null))
                 setManualStep('questions')
               }}
               className="flex flex-col gap-4"
@@ -221,7 +248,7 @@ export default function VisionStartPage() {
     return (
       <>
         <PageHeader
-          eyebrow="Reimagine · Start a vision"
+          eyebrow={basedOn ? 'Reimagine · New version' : 'Reimagine · Start a vision'}
           title="Review the questions"
           subline="These are what everyone will answer. Edit, reorder, remove, or add your own. This set is locked in once the session starts."
         />
@@ -267,7 +294,7 @@ export default function VisionStartPage() {
 
             <button
               type="button"
-              onClick={() => setQuestions(getVisionQuestions(horizon || null))}
+              onClick={() => setQuestions(defaultQuestions(horizon || null))}
               className="self-start text-[12px] font-semibold"
               style={{ color: 'var(--color-eol-accent-label)' }}
             >
@@ -286,7 +313,7 @@ export default function VisionStartPage() {
   return (
     <>
       <PageHeader
-        eyebrow="Reimagine · Start a vision"
+        eyebrow={basedOn ? 'Reimagine · New version' : 'Reimagine · Start a vision'}
         title="Who's doing this with you?"
         subline="The session's set up. Invite the people you're building with, or continue on your own for now. You can always invite people later."
       />

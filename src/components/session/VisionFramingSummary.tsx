@@ -11,7 +11,12 @@ export function VisionFramingSummary({ sessionId }: { sessionId: string | undefi
   const { data: initiatorName } = useUserName(data?.session.initiator_id)
   if (!data) return null
 
-  const { scope, horizon, whyNow } = data.session.framing as { scope?: string; horizon?: string | null; whyNow?: string }
+  const { scope, horizon, whyNow, basedOnVisionId } = data.session.framing as {
+    scope?: string
+    horizon?: string | null
+    whyNow?: string
+    basedOnVisionId?: string
+  }
   if (!scope && !whyNow) return null
 
   return (
@@ -20,7 +25,7 @@ export function VisionFramingSummary({ sessionId }: { sessionId: string | undefi
         <span className="font-semibold" style={{ color: 'var(--color-eol-text)' }}>
           {initiatorName ?? 'Someone'}
         </span>{' '}
-        started a vision session
+        {basedOnVisionId ? 'started a new version of the vision' : 'started a vision session'}
         {horizon && (
           <>
             {' '}

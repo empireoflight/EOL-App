@@ -1,6 +1,6 @@
 import { useParams } from 'react-router-dom'
 import { useAuth } from '../../hooks/useAuth'
-import { useTeamVision, useVisionCommitments, useCommitToVision } from '../../hooks/useVision'
+import { useVisionForCommitment, useVisionCommitments, useCommitToVision, useVisionChangeRequestCount } from '../../hooks/useVision'
 import { useTeamMembers } from '../../hooks/useMyTeams'
 import { Card } from '../../components/shared/Card'
 import { Button } from '../../components/shared/Button'
@@ -8,14 +8,16 @@ import { PageHeader } from '../../components/shared/PageHeader'
 import { TierBadge } from '../../components/shared/TierBadge'
 import { Avatar } from '../../components/shared/Avatar'
 import { LoadingScreen } from '../../components/shared/LoadingScreen'
+import { AskForChanges } from '../../components/vision/AskForChanges'
 
 export default function VisionCommitPage() {
   const { teamId } = useParams<{ teamId: string }>()
   const { user } = useAuth()
-  const { data: vision, isLoading: visionLoading } = useTeamVision(teamId)
+  const { data: vision, isLoading: visionLoading } = useVisionForCommitment(teamId)
   const { data: members, isLoading: membersLoading } = useTeamMembers(teamId)
   const { data: commitments } = useVisionCommitments(vision?.id)
   const commit = useCommitToVision(vision?.id, teamId)
+  const { data: openRequestCount } = useVisionChangeRequestCount(vision?.id)
 
   if (visionLoading || membersLoading) return <LoadingScreen />
   if (!vision) return null
@@ -53,6 +55,14 @@ export default function VisionCommitPage() {
         actions={<TierBadge tier={4} />}
       />
       <div className="mx-auto flex max-w-2xl flex-col gap-6 px-6 py-10">
+        {vision.status === 'pending_commitment' && (openRequestCount ?? 0) > 0 && (
+          <div
+            className="rounded-[12px] px-3.5 py-2.5 text-[12.5px] font-medium"
+            style={{ background: 'var(--color-eol-lavender-bg)', color: 'var(--color-eol-lavender-fg)' }}
+          >
+            Changes have been requested. Your facilitator will update the vision and send it out again.
+          </div>
+        )}
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
           <div className="flex w-full flex-col gap-4 sm:w-[320px] sm:shrink-0">
             {northStar && (
@@ -85,6 +95,8 @@ export default function VisionCommitPage() {
                 </p>
               </Card>
             )}
+
+            {vision.status === 'pending_commitment' && <AskForChanges visionId={vision.id} teamId={teamId} />}
           </div>
 
           <Card className="flex-1 !p-0">

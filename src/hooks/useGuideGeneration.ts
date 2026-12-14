@@ -47,7 +47,7 @@ export function useGuideGeneration({ sessionId, teamId, hasGuide }: Options) {
         ['convergence-session', sessionId],
         ...(teamId
           ? [
-              ['vision', teamId],
+              ['visions', teamId],
               ['open-vision-session', teamId],
               ['latest-guide-completion', sessionId],
             ]

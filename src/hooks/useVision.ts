@@ -1,24 +1,50 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '../lib/supabase'
-import type { Vision, VisionCommitment } from '../lib/types'
+import type { Vision, VisionChangeRequest, VisionCommitment } from '../lib/types'
+import { pickActiveVision, pickVisionForCommitment } from '../lib/visionVersions'
 
-export function useTeamVision(teamId: string | undefined) {
+// Every vision row the team has had, newest first. A refresh is a new row, so
+// "the vision" depends on who's asking: the Reimagine tab wants the newest row
+// (useTeamVision), most of the app wants the one currently in force
+// (useActiveVision), and the commit page wants the one people are being asked
+// to commit to (useVisionForCommitment). All three share one cached query.
+const visionsKey = (teamId: string | undefined) => ['visions', teamId] as const
+
+function useTeamVisionRows<T>(teamId: string | undefined, select: (visions: Vision[]) => T) {
   return useQuery({
-    queryKey: ['vision', teamId],
-    queryFn: async (): Promise<Vision | null> => {
+    queryKey: visionsKey(teamId),
+    queryFn: async (): Promise<Vision[]> => {
       if (!supabase) throw new Error('Supabase is not configured')
       const { data, error } = await supabase
         .from('visions')
         .select('*')
         .eq('team_id', teamId as string)
         .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle()
       if (error) throw error
       return data
     },
+    select,
     enabled: !!teamId,
   })
+}
+
+export function useTeamVisions(teamId: string | undefined) {
+  return useTeamVisionRows(teamId, (visions) => visions)
+}
+
+// The newest row, whatever its status: what the Reimagine tab is working on.
+export function useTeamVision(teamId: string | undefined) {
+  return useTeamVisionRows(teamId, (visions): Vision | null => visions[0] ?? null)
+}
+
+// What the team is working towards right now. A new version that is still
+// being drafted does not replace it.
+export function useActiveVision(teamId: string | undefined) {
+  return useTeamVisionRows(teamId, (visions): Vision | null => pickActiveVision(visions))
+}
+
+export function useVisionForCommitment(teamId: string | undefined) {
+  return useTeamVisionRows(teamId, (visions): Vision | null => pickVisionForCommitment(visions))
 }
 
 export function useVision(visionId: string | undefined) {
@@ -46,7 +72,7 @@ export function useSaveVisionLayout(visionId: string | undefined, teamId?: strin
       queryClient.invalidateQueries({ queryKey: ['vision-by-id', visionId] })
       // VisionHomePage reads via useTeamVision, keyed by teamId, not visionId —
       // without this the edit only shows up after a manual reload.
-      if (teamId) queryClient.invalidateQueries({ queryKey: ['vision', teamId] })
+      if (teamId) queryClient.invalidateQueries({ queryKey: visionsKey(teamId) })
     },
   })
 }
@@ -72,7 +98,9 @@ function useVisionLifecycleInvalidation(visionId: string | undefined, teamId: st
   return () => {
     queryClient.invalidateQueries({ queryKey: ['vision-by-id', visionId] })
     queryClient.invalidateQueries({ queryKey: ['vision-commitments', visionId] })
-    if (teamId) queryClient.invalidateQueries({ queryKey: ['vision', teamId] })
+    queryClient.invalidateQueries({ queryKey: ['vision-change-requests', visionId] })
+    queryClient.invalidateQueries({ queryKey: ['vision-change-request-count', visionId] })
+    if (teamId) queryClient.invalidateQueries({ queryKey: visionsKey(teamId) })
   }
 }
 
@@ -110,6 +138,55 @@ export function useReviseVision(visionId: string | undefined, teamId?: string) {
       if (!supabase || !visionId) throw new Error('Not ready')
       const { error } = await supabase.rpc('revise_vision', { p_vision_id: visionId })
       if (error) throw error
+    },
+    onSuccess: invalidate,
+  })
+}
+
+// What teammates asked to change. The database only returns these to the
+// team's facilitators and to the person who wrote each one, so a regular member
+// sees just their own.
+export function useVisionChangeRequests(visionId: string | undefined) {
+  return useQuery({
+    queryKey: ['vision-change-requests', visionId],
+    queryFn: async (): Promise<VisionChangeRequest[]> => {
+      if (!supabase) throw new Error('Supabase is not configured')
+      const { data, error } = await supabase
+        .from('vision_change_requests')
+        .select('*')
+        .eq('vision_id', visionId as string)
+        .order('created_at', { ascending: true })
+      if (error) throw error
+      return data
+    },
+    enabled: !!visionId,
+  })
+}
+
+// How many requests are still open, for any team member: no names, no text.
+export function useVisionChangeRequestCount(visionId: string | undefined) {
+  return useQuery({
+    queryKey: ['vision-change-request-count', visionId],
+    queryFn: async (): Promise<number> => {
+      if (!supabase) throw new Error('Supabase is not configured')
+      const { data, error } = await supabase.rpc('vision_open_change_request_count', { p_vision_id: visionId as string })
+      if (error) throw error
+      return data ?? 0
+    },
+    enabled: !!visionId,
+  })
+}
+
+export function useRequestVisionChanges(visionId: string | undefined, teamId?: string) {
+  const invalidate = useVisionLifecycleInvalidation(visionId, teamId)
+  return useMutation({
+    mutationFn: async (message: string) => {
+      if (!supabase || !visionId) throw new Error('Not ready')
+      const { error } = await supabase.rpc('request_vision_changes', { p_vision_id: visionId, p_message: message })
+      if (error) throw error
+      // Fire-and-forget, like the other vision emails: the request is saved
+      // even if the email to the facilitators fails.
+      void supabase.functions.invoke('send-vision-changes-requested-email', { body: { visionId } })
     },
     onSuccess: invalidate,
   })

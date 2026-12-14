@@ -21,10 +21,11 @@ export function OpenVisionSessionBanner({ teamId }: { teamId: string | undefined
   }
 
   if (openSession) {
+    const isNewVersion = !!(openSession.framing as { basedOnVisionId?: string } | null)?.basedOnVisionId
     return (
       <ActionBanner
         eyebrow="In progress"
-        title="Vision creation process is in progress"
+        title={isNewVersion ? 'A new version of the vision is in progress' : 'Vision creation process is in progress'}
         actions={<BannerLink to={`/teams/${teamId}/vision`}>View status &rarr;</BannerLink>}
       />
     )

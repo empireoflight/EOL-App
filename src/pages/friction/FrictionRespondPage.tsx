@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { supabase } from '../../lib/supabase'
 import { useAuth } from '../../hooks/useAuth'
-import { useTeamVision } from '../../hooks/useVision'
+import { useActiveVision } from '../../hooks/useVision'
 import { useDurableForm } from '../../hooks/useDurableForm'
 import { useConvergenceSession } from '../../hooks/useConvergenceSession'
 import { useTeamMembers } from '../../hooks/useMyTeams'
@@ -21,7 +21,7 @@ export default function FrictionRespondPage() {
   const { teamId, sessionId } = useParams<{ teamId: string; sessionId: string }>()
   const { user } = useAuth()
   const navigate = useNavigate()
-  const { data: vision } = useTeamVision(teamId)
+  const { data: vision } = useActiveVision(teamId)
   const { data: sessionData } = useConvergenceSession(sessionId)
   const { data: members } = useTeamMembers(teamId)
   const [submitting, setSubmitting] = useState(false)

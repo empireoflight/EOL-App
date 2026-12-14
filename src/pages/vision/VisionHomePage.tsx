@@ -7,6 +7,8 @@ import {
   useVisionCommitments,
   useSendVisionForApproval,
   useReviseVision,
+  useTeamVisions,
+  useVisionChangeRequestCount,
 } from '../../hooks/useVision'
 import { useConvergenceSession, useOpenVisionSession, useLatestGuideCompletion } from '../../hooks/useConvergenceSession'
 import { useGuideGeneration } from '../../hooks/useGuideGeneration'
@@ -17,164 +19,15 @@ import { resolveVisionQuestions, type VisionQuestion } from '../../lib/visionQue
 import { Card } from '../../components/shared/Card'
 import { Button } from '../../components/shared/Button'
 import { PageHeader } from '../../components/shared/PageHeader'
-import { Input } from '../../components/shared/Input'
 import { TierBadge } from '../../components/shared/TierBadge'
 import { LoadingScreen } from '../../components/shared/LoadingScreen'
 import { Avatar } from '../../components/shared/Avatar'
 import { ReadinessBanner } from '../../components/session/ReadinessBanner'
 import { ArtifactsSection } from '../../components/artifacts/ArtifactsSection'
+import { VisionCanvas } from '../../components/vision/VisionCanvas'
+import { ChangeRequestsCard } from '../../components/vision/ChangeRequestsCard'
+import { previousVersions } from '../../lib/visionVersions'
 import type { Vision, VisionNode } from '../../lib/types'
-
-// Click-to-edit span/textarea, saves on blur. `draft` only ever gets
-// (re)seeded from `value` at the moment editing starts (an event handler),
-// not via an effect — so there's no local/server sync to fight with.
-function EditableText({
-  value,
-  onSave,
-  editable,
-  placeholder,
-  textClassName,
-  textStyle,
-}: {
-  value: string
-  onSave: (text: string) => void
-  editable: boolean
-  placeholder?: string
-  textClassName?: string
-  textStyle?: React.CSSProperties
-}) {
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState('')
-
-  if (editable && editing) {
-    return (
-      <textarea
-        autoFocus
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={() => {
-          setEditing(false)
-          if (draft.trim() && draft !== value) onSave(draft.trim())
-        }}
-        rows={3}
-        className="w-full resize-none rounded-lg border px-2 py-1.5 text-[13.5px]"
-        style={{ borderColor: 'var(--color-eol-border-strong)', background: 'var(--color-eol-surface-light)' }}
-      />
-    )
-  }
-
-  return (
-    <div
-      onClick={() => {
-        if (!editable) return
-        setDraft(value)
-        setEditing(true)
-      }}
-      className={textClassName}
-      style={{ ...textStyle, cursor: editable ? 'text' : 'default' }}
-    >
-      {value || placeholder}
-    </div>
-  )
-}
-
-function EditableNodeList({
-  nodes,
-  kind,
-  editable,
-  onChange,
-  addLabel,
-  chip,
-}: {
-  nodes: VisionNode[]
-  kind: VisionNode['kind']
-  editable: boolean
-  onChange: (nodes: VisionNode[]) => void
-  addLabel: string
-  chip?: boolean
-}) {
-  const [newText, setNewText] = useState('')
-  const items = nodes.filter((n) => n.kind === kind)
-
-  const updateText = (id: string, text: string) => onChange(nodes.map((n) => (n.id === id ? { ...n, text } : n)))
-  const remove = (id: string) => onChange(nodes.filter((n) => n.id !== id))
-  const add = () => {
-    if (!newText.trim()) return
-    onChange([...nodes, { id: crypto.randomUUID(), kind, text: newText.trim(), x: 0, y: 0 }])
-    setNewText('')
-  }
-
-  if (chip) {
-    return (
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        {items.map((p) => (
-          <span
-            key={p.id}
-            className="flex h-8 items-center gap-1.5 rounded-full py-1 pl-3 pr-2 text-[12px] font-medium"
-            style={{ background: 'var(--color-eol-lavender-bg)', color: 'var(--color-eol-lavender-fg)' }}
-          >
-            <EditableText value={p.text} editable={editable} onSave={(t) => updateText(p.id, t)} />
-            {editable && (
-              <button type="button" onClick={() => remove(p.id)} aria-label="Remove" className="text-[13px] leading-none opacity-60 hover:opacity-100">
-                &times;
-              </button>
-            )}
-          </span>
-        ))}
-        {editable && (
-          <span className="flex items-center gap-1">
-            <input
-              value={newText}
-              onChange={(e) => setNewText(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && add()}
-              placeholder={addLabel}
-              className="w-28 rounded-full border px-2.5 py-1 text-[12px]"
-              style={{ borderColor: 'var(--color-eol-border-strong)', background: 'var(--color-eol-surface-light)' }}
-            />
-            <Button variant="secondary" onClick={add}>
-              +
-            </Button>
-          </span>
-        )}
-      </div>
-    )
-  }
-
-  return (
-    <div className="flex flex-col gap-2">
-      {items.length === 0 && !editable && (
-        <p className="m-0 text-[13px]" style={{ color: 'var(--color-eol-text-faint)' }}>
-          Not generated yet.
-        </p>
-      )}
-      {items.map((n) => (
-        <div key={n.id} className="flex items-start gap-2">
-          <span className="mt-2 h-1 w-1 shrink-0 rounded-full" style={{ background: 'var(--color-eol-text-faint)' }} />
-          <EditableText
-            value={n.text}
-            editable={editable}
-            onSave={(t) => updateText(n.id, t)}
-            textClassName="flex-1 text-[13.5px] leading-relaxed"
-            textStyle={{ color: 'var(--color-eol-text-secondary)' }}
-          />
-          {editable && (
-            <button type="button" onClick={() => remove(n.id)} aria-label="Remove" className="shrink-0 text-[13px] opacity-50 hover:opacity-100">
-              &times;
-            </button>
-          )}
-        </div>
-      ))}
-      {editable && (
-        <div className="mt-1 flex items-center gap-2">
-          <Input value={newText} onChange={(e) => setNewText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && add()} placeholder={addLabel} />
-          <Button variant="secondary" onClick={add}>
-            Add
-          </Button>
-        </div>
-      )}
-    </div>
-  )
-}
 
 function AlignmentGuideCard({ vision }: { vision: Vision }) {
   const { data: team } = useTeam(vision.team_id)
@@ -512,21 +365,37 @@ function VisionStatusPanel({
 }
 
 // Pending: everyone (including the sender) sees who's committed and can add
-// their own commitment. Committed: read-only, with a way back to draft.
-// Draft is handled by VisionStatusPanel above instead — this is never
-// called with vision.status === 'draft'.
-function CommitmentPanel({ teamId, vision, canManage }: { teamId: string | undefined; vision: Vision; canManage: boolean }) {
+// their own commitment. Committed: read-only. Either way a facilitator can
+// start a new version. A pending vision can also be reopened for edits (the
+// way back after a teammate asks for changes); a committed one can't, since
+// changing it means a new version. Draft is handled by VisionStatusPanel
+// above instead, so this is never called with vision.status === 'draft'.
+function CommitmentPanel({
+  teamId,
+  vision,
+  canManage,
+  canStartNewVersion,
+}: {
+  teamId: string | undefined
+  vision: Vision
+  canManage: boolean
+  // False while a new version is already being collected.
+  canStartNewVersion: boolean
+}) {
   const { user } = useAuth()
   const { data: commitments } = useVisionCommitments(vision.id)
+  const { data: openRequestCount } = useVisionChangeRequestCount(vision.id)
   const revise = useReviseVision(vision.id, teamId)
+  const [confirmingEdit, setConfirmingEdit] = useState(false)
 
   const committedCount = (commitments ?? []).filter((c) => c.status === 'committed').length
   const myCommitment = user ? (commitments ?? []).find((c) => c.user_id === user.id) : undefined
   const iveCommitted = myCommitment?.status === 'committed'
+  const pending = vision.status === 'pending_commitment'
 
   return (
     <Card>
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <div className="text-[14px] font-semibold" style={{ color: 'var(--color-eol-text)' }}>
             {vision.status === 'committed' ? 'This vision is committed' : 'Pending everyone’s commitment'}
@@ -535,30 +404,102 @@ function CommitmentPanel({ teamId, vision, canManage }: { teamId: string | undef
             {vision.status === 'committed'
               ? `${committedCount} committed. It's the shared reference point for the cycle ahead.`
               : `${committedCount} committed so far.`}
-            {vision.status === 'pending_commitment' && !iveCommitted && ' Your commitment is still needed.'}
+            {pending && !iveCommitted && ' Your commitment is still needed.'}
+            {pending && (openRequestCount ?? 0) > 0 && ' Changes have been requested.'}
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          {vision.status === 'pending_commitment' && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {pending && (
             <Link to={`/teams/${teamId}/vision/commit`}>
               <Button>{iveCommitted ? 'View status' : 'Review & commit'}</Button>
             </Link>
           )}
           {vision.status === 'committed' && (
-            <>
-              <Link to={`/teams/${teamId}/vision/commit`}>
-                <Button variant="secondary">View commitments</Button>
-              </Link>
-              {canManage && (
-                <Button variant="secondary" onClick={() => revise.mutate()} loading={revise.isPending}>
-                  Revise this vision
-                </Button>
-              )}
-            </>
+            <Link to={`/teams/${teamId}/vision/commit`}>
+              <Button variant="secondary">View commitments</Button>
+            </Link>
           )}
         </div>
       </div>
+
+      {canManage && (
+        <div className="mt-3 flex flex-col gap-2.5 border-t pt-3" style={{ borderColor: 'var(--color-eol-border)' }}>
+          {confirmingEdit ? (
+            <div className="flex flex-col gap-2.5 rounded-lg border px-3.5 py-3" style={{ borderColor: 'var(--color-eol-border-strong)' }}>
+              <p className="m-0 text-[12.5px]" style={{ color: 'var(--color-eol-text-secondary)' }}>
+                Reopen the vision for editing? Everyone who has committed will need to commit again once you send it out.
+              </p>
+              {revise.isError && (
+                <p className="m-0 text-[12px]" style={{ color: 'var(--color-eol-pink-strong)' }}>
+                  {revise.error instanceof Error ? revise.error.message : "Couldn't reopen the vision."}
+                </p>
+              )}
+              <div className="flex gap-2">
+                <Button onClick={() => revise.mutate()} loading={revise.isPending} className="flex-1">
+                  Yes, edit and resend
+                </Button>
+                <Button variant="secondary" onClick={() => setConfirmingEdit(false)} className="flex-1">
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              {pending && (
+                <Button variant="secondary" onClick={() => setConfirmingEdit(true)}>
+                  Edit and resend
+                </Button>
+              )}
+              {canStartNewVersion && (
+                <Link to={`/teams/${teamId}/vision/start?basedOn=${vision.id}`}>
+                  <Button variant="secondary">Start a new version</Button>
+                </Link>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </Card>
+  )
+}
+
+const STATUS_LABEL: Record<Vision['status'], string> = {
+  draft: 'Draft',
+  pending_commitment: 'Sent for commitment',
+  committed: 'Committed',
+}
+
+// Older versions of the vision, newest first, each opening a read-only view.
+function PreviousVersions({ teamId, shownId }: { teamId: string | undefined; shownId: string }) {
+  const { data: visions } = useTeamVisions(teamId)
+  const others = previousVersions(visions ?? [], shownId)
+  if (others.length === 0) return null
+
+  return (
+    <div>
+      <h2 className="m-0 mb-3 text-[16px] font-semibold" style={{ fontFamily: 'var(--font-display)', color: 'var(--color-eol-text)' }}>
+        Previous versions
+      </h2>
+      <Card className="!p-0">
+        {others.map((v, i) => (
+          <Link
+            key={v.id}
+            to={`/teams/${teamId}/vision/versions/${v.id}`}
+            className="flex items-center justify-between gap-3 px-5 py-3.5 no-underline"
+            style={{ borderTop: i === 0 ? undefined : '1px solid var(--color-eol-border)' }}
+          >
+            <span className="text-[13px] font-medium" style={{ color: 'var(--color-eol-text)' }}>
+              Version {v.version}
+            </span>
+            <span className="text-[12px]" style={{ color: 'var(--color-eol-text-muted)' }}>
+              {STATUS_LABEL[v.status]}
+              {' · '}
+              {new Date(v.committed_at ?? v.created_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}
+            </span>
+          </Link>
+        ))}
+      </Card>
+    </div>
   )
 }
 
@@ -605,7 +546,11 @@ export default function VisionHomePage() {
     !!lastGuideCompletedAt &&
     (openSessionData?.participants ?? []).some((p) => p.submitted_at && new Date(p.submitted_at) > new Date(lastGuideCompletedAt))
   const blockedFromCanvas = !!openSession && openSession.status !== 'guide_ready' && vision?.session_id !== openSession.id
-  if (blockedFromCanvas) {
+  // A team that has already sent a vision out keeps seeing it while the next
+  // version is being collected; only a first vision (or a stale draft) is
+  // replaced by the progress view.
+  const refreshInProgress = blockedFromCanvas && !!vision && vision.status !== 'draft'
+  if (blockedFromCanvas && !refreshInProgress) {
     return (
       <>
         <PageHeader eyebrow="Reimagine" title="Vision creation process is in progress" />
@@ -636,14 +581,13 @@ export default function VisionHomePage() {
     )
   }
 
-  const northStar = vision.layout.nodes.find((n) => n.kind === 'north_star')
   const editable = vision.status === 'draft'
   const updateNodes = (nodes: VisionNode[]) => saveLayout.mutate({ nodes, edges: vision.layout.edges })
 
   return (
     <>
       <PageHeader
-        eyebrow={editable ? 'Reimagine · Vision canvas' : 'Reimagine · Vision'}
+        eyebrow={`${editable ? 'Reimagine · Vision canvas' : 'Reimagine · Vision'}${vision.version > 1 ? ` · Version ${vision.version}` : ''}`}
         title="What are we creating?"
         subline="Synthesized from your team's reflections below."
       />
@@ -653,63 +597,51 @@ export default function VisionHomePage() {
           yet" case for non-managers — this is the regenerate path, letting
           a manager who invited more people after generating re-run
           synthesis with their input included. */}
+      {vision.status === 'draft' && vision.version > 1 && (
+        <div
+          className="rounded-[12px] px-3.5 py-2.5 text-[12.5px] font-medium"
+          style={{ background: 'var(--color-eol-lavender-bg)', color: 'var(--color-eol-lavender-fg)' }}
+        >
+          Proposed version {vision.version}. The current vision stays in effect until this one is committed.
+          {vision.previous_vision_id && (
+            <>
+              {' '}
+              <Link to={`/teams/${teamId}/vision/versions/${vision.previous_vision_id}`} className="underline">
+                See the current vision
+              </Link>
+            </>
+          )}
+        </div>
+      )}
+      {refreshInProgress && openSession && (
+        <div className="flex flex-col gap-3">
+          <div>
+            <h2 className="m-0 text-[16px] font-semibold" style={{ fontFamily: 'var(--font-display)', color: 'var(--color-eol-text)' }}>
+              A new version is in progress
+            </h2>
+            <p className="m-0 mt-0.5 text-[12.5px]" style={{ color: 'var(--color-eol-text-muted)' }}>
+              The vision below stays in effect until the new one is committed.
+            </p>
+          </div>
+          <VisionSessionProgress teamId={teamId} sessionId={openSession.id} canManage={canManage} />
+        </div>
+      )}
       {openSession && vision.status === 'draft' && (
         <VisionStatusPanel teamId={teamId} sessionId={openSession.id} vision={vision} canManage={canManage} guideStale={guideStale} />
       )}
-      {vision.status !== 'draft' && <CommitmentPanel teamId={teamId} vision={vision} canManage={canManage} />}
+      {vision.status !== 'draft' && <CommitmentPanel teamId={teamId} vision={vision} canManage={canManage} canStartNewVersion={!refreshInProgress} />}
+      {canManage && vision.status !== 'committed' && <ChangeRequestsCard visionId={vision.id} teamId={teamId} />}
 
-      <div>
-        <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--color-eol-accent-label)' }}>
-          North Star
-        </div>
-        <div
-          className="rounded-[18px] border p-6"
-          style={{ background: 'var(--gradient-dawn)', borderColor: 'var(--color-eol-border)' }}
-        >
-          {northStar ? (
-            <EditableText
-              value={northStar.text}
-              editable={editable}
-              onSave={(text) => updateNodes(vision.layout.nodes.map((n) => (n.id === northStar.id ? { ...n, text } : n)))}
-              textClassName="text-[23px] leading-[1.45]"
-              textStyle={{ fontFamily: 'var(--font-display)', fontWeight: 400, color: 'var(--color-eol-north-star-text)' }}
-            />
-          ) : (
-            <div className="text-[23px] leading-[1.45]" style={{ fontFamily: 'var(--font-display)', fontWeight: 400, color: 'var(--color-eol-north-star-text)' }}>
-              No north star yet.
-            </div>
-          )}
-        </div>
-        <EditableNodeList nodes={vision.layout.nodes} kind="pillar" editable={editable} onChange={updateNodes} addLabel="Add a pillar" chip />
-        {!editable && (
-          <div
-            className="mt-3 flex items-center gap-2 rounded-[12px] px-3 py-2.5 text-[12.5px] font-medium"
-            style={{ background: 'var(--color-eol-lavender-bg)', color: 'var(--color-eol-lavender-fg)' }}
-          >
-            <svg width="13" height="13" viewBox="0 0 14 14" fill="none" className="shrink-0">
-              <rect x="3" y="6.5" width="8" height="6" rx="1.2" stroke="currentColor" strokeWidth="1.3" />
-              <path d="M4.5 6.5V4.5a2.5 2.5 0 0 1 5 0v2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-            </svg>
-            {vision.status === 'committed'
-              ? "This vision has been committed. It's read-only now."
-              : "This vision is pending everyone's commitment. It's read-only until that's resolved."}
-          </div>
-        )}
-      </div>
-
-      <div>
-        <h2 className="m-0 mb-3 text-[16px] font-semibold" style={{ fontFamily: 'var(--font-display)', color: 'var(--color-eol-text)' }}>
-          What does that mean in practice?
-        </h2>
-        <EditableNodeList nodes={vision.layout.nodes} kind="practice" editable={editable} onChange={updateNodes} addLabel="Add a practice" />
-      </div>
-
-      <div>
-        <h2 className="m-0 mb-3 text-[16px] font-semibold" style={{ fontFamily: 'var(--font-display)', color: 'var(--color-eol-text)' }}>
-          How will we know we're becoming this?
-        </h2>
-        <EditableNodeList nodes={vision.layout.nodes} kind="signal" editable={editable} onChange={updateNodes} addLabel="Add a signal" />
-      </div>
+      <VisionCanvas
+        vision={vision}
+        editable={editable}
+        onChange={updateNodes}
+        readOnlyNote={
+          vision.status === 'committed'
+            ? "This vision has been committed. It's read-only now."
+            : "This vision is pending everyone's commitment. It's read-only until that's resolved."
+        }
+      />
 
       {vision.status === 'draft' && (
         <div>
@@ -742,6 +674,8 @@ export default function VisionHomePage() {
           <ArtifactsSection teamId={teamId as string} visionId={vision.id} />
         </div>
       )}
+
+      <PreviousVersions teamId={teamId} shownId={vision.id} />
       </div>
     </>
   )
