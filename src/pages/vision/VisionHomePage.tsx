@@ -379,7 +379,8 @@ function CommitmentPanel({
   teamId: string | undefined
   vision: Vision
   canManage: boolean
-  // False while a new version is already being collected.
+  // False while a new version is already being collected. Reopening this
+  // vision or starting another version would collide with it.
   canStartNewVersion: boolean
 }) {
   const { user } = useAuth()
@@ -422,7 +423,7 @@ function CommitmentPanel({
         </div>
       </div>
 
-      {canManage && (
+      {canManage && canStartNewVersion && (
         <div className="mt-3 flex flex-col gap-2.5 border-t pt-3" style={{ borderColor: 'var(--color-eol-border)' }}>
           {confirmingEdit ? (
             <div className="flex flex-col gap-2.5 rounded-lg border px-3.5 py-3" style={{ borderColor: 'var(--color-eol-border-strong)' }}>
@@ -549,7 +550,11 @@ export default function VisionHomePage() {
   // A team that has already sent a vision out keeps seeing it while the next
   // version is being collected; only a first vision (or a stale draft) is
   // replaced by the progress view.
-  const refreshInProgress = blockedFromCanvas && !!vision && vision.status !== 'draft'
+  // A draft counts too when the session collecting answers is a refresh of it:
+  // the vision was reopened for editing after the new version had started, and
+  // it is still the one the team is living with.
+  const openSessionIsRefresh = !!(openSession?.framing as { basedOnVisionId?: string } | null)?.basedOnVisionId
+  const refreshInProgress = blockedFromCanvas && !!vision && (vision.status !== 'draft' || openSessionIsRefresh)
   if (blockedFromCanvas && !refreshInProgress) {
     return (
       <>
@@ -626,7 +631,7 @@ export default function VisionHomePage() {
           <VisionSessionProgress teamId={teamId} sessionId={openSession.id} canManage={canManage} />
         </div>
       )}
-      {openSession && vision.status === 'draft' && (
+      {openSession && vision.status === 'draft' && !refreshInProgress && (
         <VisionStatusPanel teamId={teamId} sessionId={openSession.id} vision={vision} canManage={canManage} guideStale={guideStale} />
       )}
       {vision.status !== 'draft' && <CommitmentPanel teamId={teamId} vision={vision} canManage={canManage} canStartNewVersion={!refreshInProgress} />}

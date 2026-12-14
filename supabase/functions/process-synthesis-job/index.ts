@@ -160,17 +160,18 @@ Deno.serve(async (req: Request) => {
 
       // A refresh of an existing vision (framing.basedOnVisionId, set when a
       // facilitator starts a new version) builds on that vision instead of
-      // starting from nothing. It has to belong to this team and have been sent
-      // for commitment at least once.
+      // starting from nothing. It has to belong to this team. It may be a draft
+      // again by now (reopened for editing after the refresh began).
       const basedOnVisionId = (session.framing as Record<string, unknown>)?.basedOnVisionId as string | undefined
       let baseVision: { id: string; version: number; nodes: { kind: string; text: string }[] } | undefined
       if (basedOnVisionId) {
-        const { data: base } = await db
+        const { data: base, error: baseError } = await db
           .from('visions')
-          .select('id, team_id, version, status, layout')
+          .select('id, team_id, version, layout')
           .eq('id', basedOnVisionId)
           .maybeSingle()
-        if (!base || base.team_id !== session.team_id || base.status === 'draft') {
+        if (baseError) throw new Error(`could not read the vision this new version builds on: ${baseError.message}`)
+        if (!base || base.team_id !== session.team_id) {
           throw new Error('the vision this new version builds on could not be found')
         }
         const baseNodes = ((base.layout as { nodes?: { kind: string; text: string }[] } | null)?.nodes ?? []).map((n) => ({ kind: n.kind, text: n.text }))
