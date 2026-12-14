@@ -10,6 +10,8 @@ import { PageHeader } from '../../components/shared/PageHeader'
 import { LoadingScreen } from '../../components/shared/LoadingScreen'
 import { ProfileQuestionEditor } from '../../components/team/ProfileQuestionEditor'
 import { useProfileQuestions, useSaveProfileQuestions } from '../../hooks/useTeamProfiles'
+import { Avatar } from '../../components/shared/Avatar'
+import { useSetMemberRole } from '../../hooks/useSetMemberRole'
 import { useSetTeamReminders } from '../../hooks/useTeamReminders'
 import { useSetTeamType } from '../../hooks/useTeamType'
 import { TEAM_TYPE_OPTIONS, type TeamType } from '../../lib/teamType'
@@ -162,6 +164,117 @@ function TeamTypeSection({ teamId, value }: { teamId: string; value: TeamType })
   )
 }
 
+type MemberRow = NonNullable<ReturnType<typeof useTeamMembers>['data']>[number]
+
+// Two-step reveal-then-confirm, like the delete flow above, since a role
+// change affects what that person can do across the team. Either direction can
+// be undone from here, but the last facilitator can't be removed: a team with
+// none would have nobody able to manage it.
+function FacilitatorsSection({ teamId, members }: { teamId: string; members: MemberRow[] }) {
+  const { user } = useAuth()
+  const setRole = useSetMemberRole(teamId)
+  const [confirmingId, setConfirmingId] = useState<string | null>(null)
+
+  const label = (m: MemberRow) => m.users?.name || m.users?.email || 'This person'
+  const sorted = [...members].sort((a, b) => {
+    if (a.team_role !== b.team_role) return a.team_role === 'facilitator' ? -1 : 1
+    return label(a).localeCompare(label(b))
+  })
+  const facilitatorCount = members.filter((m) => m.team_role === 'facilitator').length
+
+  return (
+    <Card>
+      <div className="mb-1 text-[13.5px] font-semibold" style={{ color: 'var(--color-eol-text)' }}>
+        Facilitators
+      </div>
+      <p className="m-0 mb-3 text-[12px]" style={{ color: 'var(--color-eol-text-secondary)' }}>
+        Facilitators can invite people, run the vision and discussion guides, change these settings, and delete the team.
+        What people write privately stays private to them, whatever their role.
+      </p>
+      <div className="flex flex-col gap-3">
+        {sorted.map((m) => {
+          const isFacilitator = m.team_role === 'facilitator'
+          const isMe = m.user_id === user?.id
+          const confirming = confirmingId === m.user_id
+          // The last facilitator has no button at all (see the note below).
+          const canChange = !isFacilitator || facilitatorCount > 1
+          return (
+            <div key={m.user_id} className="flex flex-col gap-2.5">
+              <div className="flex items-center gap-3">
+                <Avatar name={label(m)} avatarUrl={m.users?.avatar_url} />
+                <div className="min-w-0 flex-1 text-[13px]" style={{ color: 'var(--color-eol-text)' }}>
+                  {label(m)}
+                  {isMe && (
+                    <span className="ml-2 text-[11px]" style={{ color: 'var(--color-eol-text-faint)' }}>
+                      you
+                    </span>
+                  )}
+                  {isFacilitator && (
+                    <span className="ml-2 text-[11px]" style={{ color: 'var(--color-eol-text-faint)' }}>
+                      facilitator
+                    </span>
+                  )}
+                </div>
+                {canChange && !confirming && (
+                  <button
+                    type="button"
+                    className="rounded-md border px-2.5 py-1 text-[11px]"
+                    style={{ borderColor: 'var(--color-eol-border-strong)', color: 'var(--color-eol-text-muted)' }}
+                    onClick={() => {
+                      setRole.reset()
+                      setConfirmingId(m.user_id)
+                    }}
+                  >
+                    {isFacilitator ? (isMe ? 'Step down' : 'Remove facilitator') : 'Make facilitator'}
+                  </button>
+                )}
+              </div>
+              {confirming && (
+                <div className="flex flex-col gap-2.5 rounded-lg border px-3.5 py-3" style={{ borderColor: 'var(--color-eol-border-strong)' }}>
+                  <p className="m-0 text-[12.5px]" style={{ color: 'var(--color-eol-text-secondary)' }}>
+                    {!isFacilitator
+                      ? `Make ${label(m)} a facilitator? They'll be able to do everything listed above. You can change this back here any time.`
+                      : isMe
+                        ? "Step down as a facilitator? You'll become a regular member and won't be able to open these settings. Another facilitator can make you one again."
+                        : `Remove ${label(m)} as a facilitator? They'll become a regular member and lose the abilities listed above. You can make them a facilitator again here any time.`}
+                  </p>
+                  {setRole.isError && (
+                    <p className="m-0 text-[12px]" style={{ color: 'var(--color-eol-pink-strong)' }}>
+                      {setRole.error instanceof Error ? setRole.error.message : "Couldn't change their role."}
+                    </p>
+                  )}
+                  <div className="flex gap-2">
+                    <Button
+                      onClick={() =>
+                        setRole.mutate(
+                          { userId: m.user_id, role: isFacilitator ? 'member' : 'facilitator' },
+                          { onSuccess: () => setConfirmingId(null) }
+                        )
+                      }
+                      loading={setRole.isPending}
+                      className="flex-1"
+                    >
+                      {!isFacilitator ? 'Yes, make facilitator' : isMe ? 'Yes, step down' : 'Yes, remove'}
+                    </Button>
+                    <Button variant="secondary" onClick={() => setConfirmingId(null)} className="flex-1">
+                      Cancel
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+      {facilitatorCount === 1 && members.length > 1 && (
+        <p className="m-0 mt-3 text-[11.5px]" style={{ color: 'var(--color-eol-text-faint)' }}>
+          A team needs at least one facilitator, so make someone else a facilitator before stepping down.
+        </p>
+      )}
+    </Card>
+  )
+}
+
 function ProfileQuestionsSection({ teamId }: { teamId: string }) {
   const { questions, updatedAt, isLoading } = useProfileQuestions(teamId)
   const save = useSaveProfileQuestions(teamId)
@@ -212,6 +325,7 @@ export default function TeamSettingsPage() {
           </Card>
         ) : (
           <>
+            {!team?.is_solo && <FacilitatorsSection teamId={teamId as string} members={members ?? []} />}
             <RemindersSection teamId={teamId as string} enabled={team?.reminders_enabled ?? true} />
             {!team?.is_solo && <TeamTypeSection teamId={teamId as string} value={team?.team_type ?? 'team'} />}
             {!team?.is_solo && <ProfileQuestionsSection teamId={teamId as string} />}
