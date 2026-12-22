@@ -18,6 +18,10 @@ export type AnthropicCallOptions = {
   maxTokens?: number
   /** JSON schema the reply must match. The API then guarantees valid JSON. */
   schema?: Record<string, unknown>
+  /** For replies long enough to need more than the usual minute. */
+  timeoutMs?: number
+  /** For calls where the judgment matters more than the speed. */
+  effort?: 'low' | 'medium'
 }
 
 // max_tokens covers the model's thinking AND its answer. Sonnet thinks by
@@ -35,7 +39,7 @@ const RETRY_DELAYS_MS = [2_000, 6_000]
 // A request that timed out already cost a minute, so it gets one more go only.
 const MAX_NETWORK_RETRIES = 1
 
-export function buildRequestBody({ model, system, messages, maxTokens = DEFAULT_MAX_TOKENS, schema }: AnthropicCallOptions): Record<string, unknown> {
+export function buildRequestBody({ model, system, messages, maxTokens = DEFAULT_MAX_TOKENS, schema, effort = EFFORT }: AnthropicCallOptions): Record<string, unknown> {
   const body: Record<string, unknown> = { model, max_tokens: maxTokens, messages }
 
   if (system) {
@@ -47,7 +51,7 @@ export function buildRequestBody({ model, system, messages, maxTokens = DEFAULT_
 
   const outputConfig: Record<string, unknown> = {}
   // Haiku 4.5 (classification) rejects `effort`.
-  if (!model.includes('haiku')) outputConfig.effort = EFFORT
+  if (!model.includes('haiku')) outputConfig.effort = effort
   if (schema) outputConfig.format = { type: 'json_schema', schema }
   if (Object.keys(outputConfig).length > 0) body.output_config = outputConfig
 
@@ -80,7 +84,7 @@ export async function requestText(
           'anthropic-version': ANTHROPIC_VERSION,
         },
         body,
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.timeout(options.timeoutMs ?? REQUEST_TIMEOUT_MS),
       })
       status = response.status
       payload = await response.text()

@@ -12,6 +12,7 @@
 import { GUIDE_VOICE_RULES, VISION_VOICE_RULES, findAiSpeak } from './voice.ts'
 import { requestText, type AnthropicCallOptions } from './anthropic.ts'
 import { describeCurrentVision, GUIDE_REFRESH_INSTRUCTIONS, LAYOUT_REFRESH_INSTRUCTIONS, type CurrentVision } from './visionContext.ts'
+import { buildThemes, sectionInstructions, shuffled, uncitedAnswers, type ThemeDraft, type VisionThemes } from './visionThemes.ts'
 import { normalizePersonalGuide, PERSONAL_GUIDE_STEPS, type PersonalDiscussionGuide } from './personalGuide.ts'
 
 // Per spec §4: Sonnet for synthesis/vision-layout (reasoning + output quality
@@ -241,9 +242,31 @@ const VISION_LAYOUT_SCHEMA = objectOf({
 })
 
 const ALIGNMENT_GUIDE_SCHEMA = objectOf({
-  alignment: { type: 'string' },
-  disconnect: { type: 'string' },
+  alignment: stringList,
+  disconnect: stringList,
   uniquePerspectives: stringList,
+})
+
+const VISION_THEMES_SCHEMA = objectOf({
+  sectionSet: { type: 'string', enum: ['fixed', 'custom'] },
+  sections: {
+    type: 'array',
+    items: objectOf({
+      title: { type: 'string' },
+      themes: {
+        type: 'array',
+        items: objectOf({
+          label: { type: 'string' },
+          onCanvas: { type: 'boolean' },
+          split: { type: 'boolean' },
+          mentions: {
+            type: 'array',
+            items: objectOf({ participant: { type: 'integer' }, quote: { type: 'string' }, sensitive: { type: 'boolean' } }),
+          },
+        }),
+      },
+    }),
+  },
 })
 
 const FRICTION_GUIDE_SCHEMA = objectOf({ summary: { type: 'string' }, talkingPoints: stringList })
@@ -370,8 +393,9 @@ export async function generateVisionLayout(input: {
 // of the individual inputs that produced it.
 // ------------------------------------------------------------
 export type VisionAlignmentGuide = {
-  alignment: string
-  disconnect: string
+  // Short bullets. Guides saved before this hold one paragraph each.
+  alignment: string[]
+  disconnect: string[]
   // Individual points that don't fit neatly into either bucket above and
   // would otherwise get lost once everything's rolled up into one shared
   // layout — a distinct idea, a specific concern, an angle nobody else
@@ -404,9 +428,10 @@ export async function generateVisionAlignmentGuide(input: {
             JSON.stringify(labeled, null, 2) +
             (input.currentVision ? `\n\n${describeCurrentVision(input.currentVision)}\n\n${GUIDE_REFRESH_INSTRUCTIONS}` : '') +
             `\n\n${VISION_VOICE_RULES}\n\n` +
-            `Write two short paragraphs (2-3 sentences each): where the team's answers genuinely converge, ` +
-            `and where there's a real disconnect worth naming (different readings of the same idea, tension ` +
-            `between priorities, and so on). Be specific. Ground each point in the group's actual words: ` +
+            `Write two lists of 2-4 bullets each: "alignment", where the team's answers genuinely converge, ` +
+            `and "disconnect", where there's a real disconnect worth naming (different readings of the same ` +
+            `idea, tension between priorities, and so on). Each bullet is one plain sentence of 25 words at ` +
+            `most, about one idea. Leave "disconnect" with fewer bullets, or empty, before inventing one. Be specific. Ground each point in the group's actual words: ` +
             `quote short phrases exactly as written (roughly 3-12 words), set off in curly double quotes ` +
             `(“like this”) so the JSON stays valid, and use loose counts like "several people" or "a few" ` +
             `rather than exact numbers. When a phrase or image shows up in more than one answer, say so.\n\n` +
@@ -420,12 +445,131 @@ export async function generateVisionAlignmentGuide(input: {
             `("Participant 2 said..."): describe the point itself, not who raised it. And paraphrase ` +
             `instead of quoting anything that reveals a sensitive personal situation (health, ` +
             `immigration status, money, family conflict) that could point to one person.\n\n` +
-            `Respond as JSON: {"alignment": string, "disconnect": string, "uniquePerspectives": string[]}. No other text.` +
+            `Respond as JSON: {"alignment": string[], "disconnect": string[], "uniquePerspectives": string[]}. No other text.` +
             revisionNote(revision),
         },
       ],
     })
-  return withVoiceCheck(generate, (guide) => [guide.alignment, guide.disconnect, ...(guide.uniquePerspectives ?? [])].filter((t): t is string => typeof t === 'string'))
+  return withVoiceCheck(generate, (guide) =>
+    [...(guide.alignment ?? []), ...(guide.disconnect ?? []), ...(guide.uniquePerspectives ?? [])].filter((t): t is string => typeof t === 'string')
+  )
+}
+
+// A second pass only starts if the first left time for it.
+const THEME_REVISION_CUTOFF_MS = 60_000
+
+// ------------------------------------------------------------
+// generateVisionThemes — the Themes view: what was raised, by how many, in
+// whose words (no names). Reads the same answers as the two calls above. The
+// counting and quote checks live in visionThemes.ts; a draft that fails them
+// is asked for once more.
+// ------------------------------------------------------------
+export async function generateVisionThemes(input: {
+  teamName: string
+  questions: { id: string; prompt: string }[]
+  participantAnswers: Record<string, string>[]
+  // Individual cohorts always get section names of their own.
+  customOnly: boolean
+  // Text currently on the canvas, to mark what didn't make it on.
+  canvasTexts: string[]
+  previous?: { sectionSet: 'fixed' | 'custom'; sections: { title: string }[] } | null
+}): Promise<VisionThemes> {
+  const answers = shuffled(input.participantAnswers)
+  const labeled = labelAnswersByQuestion(input.questions, answers).map((a, i) => ({ participant: i + 1, answers: a }))
+
+  const ask = (revision = '') =>
+    callAnthropicForJson<ThemeDraft>(
+        {
+          model: MODELS.synthesis,
+          system: FRAMEWORK_SYSTEM_PROMPT,
+          schema: VISION_THEMES_SCHEMA,
+          timeoutMs: 110_000,
+          effort: 'medium',
+          messages: [
+            {
+              role: 'user',
+              content:
+                `Team: ${input.teamName}\n\nIndividual vision-session answers, one entry per participant:\n` +
+                JSON.stringify(labeled, null, 2) +
+                `\n\nThe team's vision canvas as it reads now:\n` +
+                input.canvasTexts.map((t) => `- ${t}`).join('\n') +
+                `\n\nGroup what people said into themes, so the team can see what came up and how widely. ` +
+                `${sectionInstructions({ customOnly: input.customOnly, previous: input.previous })}\n\n` +
+                `How big a theme is matters, because the team reads the counts to see what's widely shared. ` +
+                `A theme is one subject someone would mark with a star when sorting everyone's notes by ` +
+                `hand. Make it broad enough that different wordings and close examples land together ` +
+                `(workshops, playbooks and a starter kit are all one theme about learning resources; ` +
+                `"education first", "no selling" and "vendor neutral" are all one theme) and narrow enough ` +
+                `to still be one subject (learning resources and school partnerships are two, even when ` +
+                `someone wrote them in one sentence). Never list a narrower version of a theme beside it. ` +
+                `Each subject appears once, in one section, whether people said it as an aim or as ` +
+                `something to avoid. Section titles and labels are in sentence case.\n` +
+                `When people pull opposite ways on the same subject (one wants more of it, another wants ` +
+                `less or none), make that a single theme named for the subject, with everyone on either side ` +
+                `in its mentions, and set "split" true.\n` +
+                `Nothing anyone raised is left out. Before finishing, read each answer again: every idea in ` +
+                `it belongs to some theme (add a one-person theme if none fits), and every person who raised ` +
+                `a theme is in its mentions.\n\n` +
+                `For each theme:\n` +
+                `- "label": 2 to 8 plain words, close to how people put it. Merge different wordings of the ` +
+                `same idea into one theme, and keep different ideas apart. A theme only one person raised ` +
+                `is worth keeping.\n` +
+                `- "mentions": every participant who raised it, once each, with "quote": a short run of ` +
+                `their words (20 words at most) copied exactly, character for character, from one of their ` +
+                `answers. Never include a participant who didn't raise it.\n` +
+                `- "sensitive": true only when the quote reveals something private about the writer or someone ` +
+                `close to them: health, money trouble, family conflict or strain in a relationship, grief, immigration status, or ` +
+                `similar. Describing customers or the people the group serves, work concerns, and ordinary ` +
+                `preferences are not sensitive. When a theme has a sensitive mention, word its label ` +
+                `generally.\n` +
+                `- "split": true only when two different people want opposite things on this subject.\n` +
+                `- "onCanvas": true if the canvas above already mentions this theme's main subject in any ` +
+                `wording, even without every detail. False only when a reader of the canvas wouldn't learn ` +
+                `that it came up.\n\n` +
+                `Usually that comes to 2 to 5 themes a section. No other text.` +
+                revision,
+            },
+          ],
+        },
+        0
+      )
+
+  const started = Date.now()
+  const check = (draft: ThemeDraft) => ({
+    themes: buildThemes(draft, { answers, customOnly: input.customOnly }),
+    missed: uncitedAnswers(draft, answers),
+    draft,
+  })
+
+  let best: ReturnType<typeof check>
+  try {
+    best = check(await ask())
+  } catch (err) {
+    console.error(`vision themes: first draft rejected (${err instanceof Error ? err.name : 'unknown'}), asking again`)
+    return check(await ask()).themes
+  }
+
+  // One more pass when answers were left out, if there's still time for it.
+  if (best.missed.length > 0 && Date.now() - started < THEME_REVISION_CUTOFF_MS) {
+    try {
+      const next = check(
+        await ask(
+          `\n\nREVISION. Here is your previous draft:\n${JSON.stringify(best.draft)}\n\n` +
+            `No theme quotes these answers:\n${JSON.stringify(best.missed)}\n` +
+            `For each, add its participant to the theme it belongs to, or add a new theme for it. Leave out ` +
+            `only one that says nothing. Keep the rest of the draft as it is and respond with the complete ` +
+            `JSON again.`
+        )
+      )
+      if (next.missed.length < best.missed.length) best = next
+    } catch (err) {
+      console.error(`vision themes: second pass failed, keeping the first (${err instanceof Error ? err.name : 'unknown'})`)
+    }
+  }
+
+  // Counts only: the answers themselves stay out of the logs.
+  if (best.missed.length > 0) console.log(`vision themes: ${best.missed.length} answer(s) not quoted by any theme`)
+  return best.themes
 }
 
 // ------------------------------------------------------------

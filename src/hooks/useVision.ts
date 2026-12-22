@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useIsMutating, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { supabase } from '../lib/supabase'
 import type { Vision, VisionChangeRequest, VisionCommitment } from '../lib/types'
 import { pickActiveVision, pickVisionForCommitment } from '../lib/visionVersions'
@@ -58,6 +58,44 @@ export function useVision(visionId: string | undefined) {
     },
     enabled: !!visionId,
   })
+}
+
+// Building the Themes view. Shared by the Themes tab's button and by canvas
+// generation, which starts it on its own, so both report through one mutation
+// key and the tab can say it's working whoever began it.
+const themesKey = (visionId: string | undefined) => ['vision-themes', visionId] as const
+
+function themesMutation(queryClient: QueryClient, visionId: string | undefined, teamId: string | undefined) {
+  return {
+    mutationKey: themesKey(visionId),
+    mutationFn: async () => {
+      if (!supabase || !visionId) throw new Error('Not ready')
+      const { error } = await supabase.functions.invoke('generate-vision-themes', { body: { visionId } })
+      if (error) throw error
+    },
+    // A dropped connection can still have saved them, so look either way.
+    onSettled: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['vision-by-id', visionId] }),
+        queryClient.invalidateQueries({ queryKey: visionsKey(teamId) }),
+      ]),
+  }
+}
+
+export function startVisionThemes(queryClient: QueryClient, visionId: string, teamId: string) {
+  // Nobody is waiting on this one; a failure leaves the tab's button to retry.
+  void queryClient
+    .getMutationCache()
+    .build(queryClient, themesMutation(queryClient, visionId, teamId))
+    .execute(undefined)
+    .catch(() => {})
+}
+
+export function useBuildVisionThemes(visionId: string | undefined, teamId: string | undefined) {
+  const queryClient = useQueryClient()
+  const mutation = useMutation(themesMutation(queryClient, visionId, teamId))
+  const building = useIsMutating({ mutationKey: themesKey(visionId) }) > 0
+  return { build: () => mutation.mutate(), building, failed: mutation.isError && !building }
 }
 
 export function useSaveVisionLayout(visionId: string | undefined, teamId?: string) {

@@ -189,7 +189,8 @@ Deno.serve(async (req: Request) => {
       if (!layout.nodes.some((n) => n.kind === 'north_star')) throw new Error('generated layout has no north star')
 
       if (existingVision) {
-        mustSave(await db.from('visions').update({ layout, alignment_guide: alignmentGuide }).eq('id', existingVision.id))
+        // Themes were built from the earlier answers and canvas, so they go.
+        mustSave(await db.from('visions').update({ layout, alignment_guide: alignmentGuide, themes: null }).eq('id', existingVision.id))
       } else {
         mustSave(
           await db.from('visions').insert({

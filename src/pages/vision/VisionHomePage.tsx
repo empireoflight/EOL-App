@@ -12,8 +12,7 @@ import {
 } from '../../hooks/useVision'
 import { useConvergenceSession, useOpenVisionSession, useLatestGuideCompletion } from '../../hooks/useConvergenceSession'
 import { useGuideGeneration } from '../../hooks/useGuideGeneration'
-import { useTeam, useTeamMembers } from '../../hooks/useMyTeams'
-import { alignmentLabels } from '../../lib/teamType'
+import { useTeamMembers } from '../../hooks/useMyTeams'
 import { useAuth } from '../../hooks/useAuth'
 import { resolveVisionQuestions, type VisionQuestion } from '../../lib/visionQuestions'
 import { Card } from '../../components/shared/Card'
@@ -24,65 +23,18 @@ import { LoadingScreen } from '../../components/shared/LoadingScreen'
 import { Avatar } from '../../components/shared/Avatar'
 import { ReadinessBanner } from '../../components/session/ReadinessBanner'
 import { ArtifactsSection } from '../../components/artifacts/ArtifactsSection'
+import { SynthesisTabs } from '../../components/vision/SynthesisTabs'
 import { VisionCanvas } from '../../components/vision/VisionCanvas'
 import { ChangeRequestsCard } from '../../components/vision/ChangeRequestsCard'
 import { previousVersions } from '../../lib/visionVersions'
 import type { Vision, VisionNode } from '../../lib/types'
-
-function AlignmentGuideCard({ vision }: { vision: Vision }) {
-  const { data: team } = useTeam(vision.team_id)
-  const labels = alignmentLabels(team?.team_type)
-  if (!vision.alignment_guide) {
-    return (
-      <p className="m-0 text-[13px]" style={{ color: 'var(--color-eol-text-faint)' }}>
-        No alignment guide generated yet. Individual answers stay private until it's ready.
-      </p>
-    )
-  }
-  return (
-    <Card>
-      <div className="flex flex-col gap-4">
-        <div>
-          <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--color-eol-accent-label)' }}>
-            <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: 'var(--color-eol-alignment-dot)' }} />
-            {labels.common}
-          </div>
-          <p className="m-0 text-[12.5px] leading-relaxed" style={{ color: 'var(--color-eol-text-secondary)' }}>
-            {vision.alignment_guide.alignment}
-          </p>
-        </div>
-        <div>
-          <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--color-eol-pink-strong)' }}>
-            <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: 'var(--color-eol-disconnect-dot)' }} />
-            {labels.differences}
-          </div>
-          <p className="m-0 text-[12.5px] leading-relaxed" style={{ color: 'var(--color-eol-text-secondary)' }}>
-            {vision.alignment_guide.disconnect}
-          </p>
-        </div>
-        {vision.alignment_guide.uniquePerspectives?.length > 0 && (
-          <div>
-            <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--color-tier2-fg)' }}>
-              Worth talking about
-            </div>
-            <ul className="m-0 flex flex-col gap-1 pl-4 text-[12.5px] leading-relaxed" style={{ color: 'var(--color-eol-text-secondary)' }}>
-              {vision.alignment_guide.uniquePerspectives.map((point, i) => (
-                <li key={i}>{point}</li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </div>
-    </Card>
-  )
-}
 
 // Collapsed by default — once a vision has been sent for commitment, the AI
 // synthesis and raw per-person answers are background material, not the
 // thing people should land on. Combines both under one disclosure so
 // there's a single "history" concept rather than two separately-hideable
 // sections.
-function HistorySection({ vision }: { vision: Vision }) {
+function HistorySection({ vision, canManage }: { vision: Vision; canManage: boolean }) {
   const [expanded, setExpanded] = useState(false)
 
   return (
@@ -93,7 +45,7 @@ function HistorySection({ vision }: { vision: Vision }) {
             History
           </h2>
           <p className="m-0 mt-0.5 text-[12.5px]" style={{ color: 'var(--color-eol-text-faint)' }}>
-            The AI synthesis and individual responses from when this vision was being drafted.
+            The themes, AI synthesis and individual responses from when this vision was being drafted.
           </p>
         </div>
         <span className="shrink-0 text-[11px] font-semibold" style={{ color: 'var(--color-eol-accent-label)' }}>
@@ -106,11 +58,11 @@ function HistorySection({ vision }: { vision: Vision }) {
           <div>
             <div className="mb-3 flex items-center gap-2">
               <h3 className="m-0 text-[13.5px] font-semibold" style={{ color: 'var(--color-eol-text)' }}>
-                AI synthesis
+                What people said
               </h3>
               <TierBadge tier={4} />
             </div>
-            <AlignmentGuideCard vision={vision} />
+            <SynthesisTabs vision={vision} canManage={canManage} />
           </div>
           <RawAnswers sessionId={vision.session_id} />
         </div>
@@ -652,11 +604,11 @@ export default function VisionHomePage() {
         <div>
           <div className="mb-3 flex items-center gap-2">
             <h2 className="m-0 text-[16px] font-semibold" style={{ fontFamily: 'var(--font-display)', color: 'var(--color-eol-text)' }}>
-              AI synthesis
+              What people said
             </h2>
             <TierBadge tier={4} />
           </div>
-          <AlignmentGuideCard vision={vision} />
+          <SynthesisTabs vision={vision} canManage={canManage} />
         </div>
       )}
 
@@ -669,7 +621,7 @@ export default function VisionHomePage() {
         </div>
       )}
 
-      {vision.alignment_guide && (vision.status === 'draft' ? <RawAnswers sessionId={vision.session_id} /> : <HistorySection vision={vision} />)}
+      {vision.alignment_guide && (vision.status === 'draft' ? <RawAnswers sessionId={vision.session_id} /> : <HistorySection vision={vision} canManage={canManage} />)}
 
       {vision.status === 'draft' && (
         <div>

@@ -128,9 +128,28 @@ export type VisionLayout = {
 }
 
 export type VisionAlignmentGuide = {
-  alignment: string
-  disconnect: string
+  // Short bullets; a single paragraph on guides saved before that.
+  alignment: string | string[]
+  disconnect: string | string[]
   uniquePerspectives: string[]
+}
+
+// The Themes view (see supabase/functions/_shared/ai/visionThemes.ts, which
+// builds it). Counts are people; quotes carry no name.
+export type VisionTheme = {
+  label: string
+  count: number
+  quotes: string[]
+  onCanvas: boolean
+  // People mean opposite things by it.
+  split: boolean
+}
+
+export type VisionThemes = {
+  sectionSet: 'fixed' | 'custom'
+  participantCount: number
+  generatedAt: string
+  sections: { title: string; themes: VisionTheme[] }[]
 }
 
 export type Vision = {
@@ -147,6 +166,7 @@ export type Vision = {
   // to the one it builds on.
   version: number
   previous_vision_id: string | null
+  themes: VisionThemes | null
 }
 
 // What a teammate asked to change while the vision was out for commitment.

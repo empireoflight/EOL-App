@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '../lib/supabase'
 import { runState, type RunState } from '../lib/synthesisRun'
+import { startVisionThemes } from './useVision'
 import type { SynthesisJob } from '../lib/types'
 
 // Starting a synthesis run and following it, shared by the vision canvas and
@@ -88,6 +89,12 @@ export function useGuideGeneration({ sessionId, teamId, hasGuide }: Options) {
         body: { jobId: job.id },
         headers: { Authorization: `Bearer ${authData.session?.access_token}` },
       })
+
+      // A new canvas gets its themes built alongside, without holding it up.
+      if (!invokeError && teamId) {
+        const { data: vision } = await supabase.from('visions').select('id').eq('session_id', sessionId).maybeSingle()
+        if (vision) startVisionThemes(queryClient, vision.id, teamId)
+      }
 
       // An error here can mean the server reported a failure (the job says so),
       // or only that the connection dropped while it carries on (the job still
